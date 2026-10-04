@@ -190,6 +190,14 @@ export function createUI(data, scene) {
   $("#skinAlpha").addEventListener("input", (e) => scene.setSkinAlpha(+e.target.value));
   $("#pairSides").addEventListener("change", (e) => { state.pair = e.target.checked; scene.setPair(state.pair); });
   $("#spin").addEventListener("change", (e) => scene.setSpin(e.target.checked));
+  $("#spinSpeed").addEventListener("input", (e) => { scene.setSpinSpeed(+e.target.value); UI.spinSpeed = +e.target.value; saveUI(); });
+  if (UI.spinSpeed) { $("#spinSpeed").value = UI.spinSpeed; scene.setSpinSpeed(UI.spinSpeed); }
+  const armsBtn = $("#armsBtn");
+  function setArms(up) {
+    state.armsUp = !!up; scene.setArmsUp(state.armsUp);
+    armsBtn.innerHTML = state.armsUp ? "Arms &uarr;" : "Arms &darr;"; armsBtn.setAttribute("aria-pressed", state.armsUp); armsBtn.classList.toggle("on", state.armsUp);
+  }
+  armsBtn.addEventListener("click", () => setArms(!state.armsUp));
   $("#fascia").addEventListener("change", (e) => scene.setConnective(e.target.checked));
 
   /* ------------------------------------------------------------------ body drawer */
@@ -258,7 +266,7 @@ export function createUI(data, scene) {
     const k = e.key.toLowerCase();
     if (k === "1" || k === "2" || k === "3") { const b = $(`#layers [data-layer]:nth-child(${k})`); if (b) b.click(); }
     else if (k === "m") setSex("male"); else if (k === "f") setSex("female");
-    else if (k === "b") openBody(); else if (k === "0") scene.setView("reset");
+    else if (k === "b") openBody(); else if (k === "0") scene.setView("reset"); else if (k === "u") setArms(!state.armsUp);
     else if (k === "p") { $("#pairSides").checked = !$("#pairSides").checked; $("#pairSides").dispatchEvent(new Event("change")); }
   });
 
@@ -272,5 +280,7 @@ export function createUI(data, scene) {
   };
 }
 
+const UI = lsGet("muscledeck.ui", {}) || {};
+function saveUI() { lsSet("muscledeck.ui", UI); }
 function lsGet(k, d) { try { const v = JSON.parse(localStorage.getItem(k)); return v == null ? d : v; } catch { return d; } }
 function lsSet(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }

@@ -17,16 +17,21 @@ set of ES modules with three.js vendored under `vendor/`. Runs as the logon task
 
 ## Screenshots
 
-| | |
-|---|---|
-| ![Overview](docs/screenshots/01-overview.png) | ![Glute max selected, back view](docs/screenshots/02-muscle-glute-max.png) |
-| Overview: skin, muscles and skeleton on the default body | A muscle selected: its exercises ordered by focus |
-| ![Bench press](docs/screenshots/03-exercise-bench-press.png) | ![Squat](docs/screenshots/04-exercise-squat.png) |
-| An exercise: figures, pattern, muscle shares, ramp on the body | Squat: the ramp is relative to the exercise's top muscle |
-| ![Female body, skin only](docs/screenshots/05-skin-female.png) | ![Body drawer](docs/screenshots/06-body-drawer.png) |
-| Female body, skin layer only | The Body drawer: height, weight, body fat, age |
+![Overview: skin, muscles and skeleton on the default body](docs/screenshots/01-overview.png)
 
-<p align="center"><img src="docs/screenshots/07-phone-body.png" width="30%" alt="Phone: body"> &nbsp; <img src="docs/screenshots/08-phone-exercise.png" width="30%" alt="Phone: exercise detail sheet"></p>
+![A muscle selected (glute max, back view): its exercises ordered by focus](docs/screenshots/02-muscle-glute-max.png)
+
+![An exercise (bench press): figures, pattern, muscle shares, and the ramp on the body](docs/screenshots/03-exercise-bench-press.png)
+
+![Squat: the ramp is relative to the exercise's top muscle](docs/screenshots/04-exercise-squat.png)
+
+![Female body, skin layer only](docs/screenshots/05-skin-female.png)
+
+![The Body drawer: height, weight, body fat, age](docs/screenshots/06-body-drawer.png)
+
+<p><img src="docs/screenshots/07-phone-body.png" width="45%" alt="Phone: the body fills the screen, dock below"></p>
+
+<p><img src="docs/screenshots/08-phone-exercise.png" width="45%" alt="Phone: an exercise on the detail sheet"></p>
 
 Captured in headless Chromium with software rendering; a real GPU looks the same, only faster.
 
@@ -45,6 +50,11 @@ Captured in headless Chromium with software rendering; a real GPU looks the same
 - **Layers** (keys `1 2 3`): skin, muscles, skeleton. The skin opacity slider is under the
   model. **Fascia** shows the fasciae, tendons, bursae and retinacula, which are off by
   default because they cover the muscles.
+- **Arms** (`U`): arms down (the dataset's anatomical position) or raised in a V overhead. The
+  arm bones and muscles rotate about the humeral head, blended in over the first 10 cm so the
+  deltoid and the shoulder-crossing muscles stretch instead of tearing; the skin follows.
+- **Spin** and its **Speed** slider under the model: a time-based turntable (same speed at any
+  frame rate).
 - **Male / Female** (`M` / `F`) and **Body** (`B`): height, weight, body fat % and age. The
   numbers become BMI and fat-free mass index, which drive MakeHuman's mass and muscle shape
   targets; sex and age drive the others. The anatomy underneath is one adult male dataset:

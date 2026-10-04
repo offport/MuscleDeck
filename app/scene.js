@@ -171,7 +171,8 @@ export class Scene {
       for (let i = 0; i < n; i++) { v.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld); const x = v.x - cx, y = v.y - cy, z = v.z - cz; xx += x * x; xy += x * y; xz += x * z; yy += y * y; yz += y * z; zz += z * z; }
       let d = new THREE.Vector3(0, -1, 0);                        // power iteration on the covariance
       for (let it = 0; it < 24; it++) d.set(xx * d.x + xy * d.y + xz * d.z, xy * d.x + yy * d.y + yz * d.z, xz * d.x + yz * d.y + zz * d.z).normalize();
-      if (d.y > 0) d.negate();
+      // proximal -> distal: the hand end sits further out from the midline than the shoulder in every pose we use
+      if (d.x * (cx >= 0 ? 1 : -1) < 0) d.negate();
       const side = cx >= 0 ? "+" : "-";                            // keyed by which side of the body the bone is on
       (out[side] ||= {})[m[1] === "Humerus" ? "upper" : "lower"] = [d.x, d.y, d.z];
     }
@@ -204,6 +205,74 @@ export class Scene {
   setConnective(on) { this.groups.connective.visible = !!on; }
   setSkinAlpha(a) { this.skinAlpha = a; this.body.setAlpha(a); }
   setSpin(on) { this.spin = !!on; this.controls.autoRotate = this.spin; }
+  setSpinSpeed(v) { this.controls.autoRotateSpeed = Math.max(0.05, +v || 1.125); }
+
+  /* ---- arms up / down: the arm structures rotate about the humeral head, blended in over the
+     first 10 cm so the deltoid and the shoulder-crossing muscles stretch instead of tearing;
+     the skin follows through its own arm targets (fitToBody) ---- */
+  setArmsUp(on) {
+    on = !!on;
+    if (on === !!this.armsUp || !this.anatomyBox) return;
+    this.armsUp = on;
+    this.#deformArms(on);
+    this.armDirs = this.#armDirections();
+    this.fitToBody(this.body.measure());
+  }
+  #deformArms(on) {
+    this.armOrig ||= new Map();
+    for (const [geo, orig] of this.armOrig) {                 // back to the dataset's own pose first
+      geo.attributes.position.array.set(orig); geo.attributes.position.needsUpdate = true;
+      geo.computeVertexNormals(); geo.computeBoundingSphere();
+    }
+    if (!on) return;
+    const ARM = /^(Humerus|Radius|Ulna)$|metacarpal bone|phalanx of .* finger of hand|^(Capitate|Hamate|Lunate|Pisiform|Scaphoid|Trapezium|Trapezoid|Triquetrum) bone|deltoid|biceps brachii|^brachialis|brachioradialis|coracobrachialis|triceps brachii|anconeus|pronator|supinator|flexor carpi|flexor digitorum (superficialis|profundus)|flexor pollicis|palmaris longus|extensor carpi|^extensor digitorum$|extensor digiti minimi|extensor indicis|extensor pollicis|abductor pollicis|adductor pollicis|opponens pollicis|opponens digiti minimi muscle of hand|(abductor|flexor) digiti minimi of hand|lumbrical muscles of hand|interossei muscles of hand|palmar interossei|antebrachial|brachial fascia|common flexor tendon sheath|coracobrachial bursa|sheath of digit of hand|deltoid fascia|dorsal fascia of hand|retinaculum of wrist|palmar aponeurosis|subacromial|subcutaneous acromial|subdeltoid|bursa of triceps|metacarpal ligament|sheaths of digits of hand|tendon sheath of (extensor (carpi|digiti minimi manus|digitorum and|pollicis)|extensors carpi|flexor (carpi|pollicis))|tendon sheath - abd\. pollicis/i;
+    const CROSSING = /pectoralis major|latissimus|teres (major|minor)|infraspinatus|supraspinatus|subscapularis|pectoral fascia/i;
+    // per side: pivot (humeral head) and the arm's current direction, from the humerus
+    const sides = {};
+    const v = new THREE.Vector3();
+    for (const { mesh, info } of this.meshes.values()) {
+      if (info.label !== "Humerus") continue;
+      mesh.updateWorldMatrix(true, false);
+      const pos = mesh.geometry.attributes.position, n = pos.count;
+      const c = new THREE.Vector3(); for (let i = 0; i < n; i++) c.add(v.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld)); c.divideScalar(n);
+      let xx = 0, xy = 0, xz = 0, yy = 0, yz = 0, zz = 0;
+      for (let i = 0; i < n; i++) { v.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld).sub(c); xx += v.x * v.x; xy += v.x * v.y; xz += v.x * v.z; yy += v.y * v.y; yz += v.y * v.z; zz += v.z * v.z; }
+      const d = new THREE.Vector3(0, -1, 0);
+      for (let it = 0; it < 24; it++) d.set(xx * d.x + xy * d.y + xz * d.z, xy * d.x + yy * d.y + yz * d.z, xz * d.x + yz * d.y + zz * d.z).normalize();
+      if (d.y > 0) d.negate();
+      let tMin = Infinity; for (let i = 0; i < n; i++) { const t = v.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld).sub(c).dot(d); if (t < tMin) tMin = t; }
+      const pivot = c.clone().addScaledVector(d, tMin + 0.025);
+      const sign = pivot.x >= 0 ? 1 : -1;
+      const up = new THREE.Vector3(sign * 0.5, 0.866, 0).normalize();           // 150 deg from hanging: a V overhead
+      sides[sign] = { pivot, down: d, q: new THREE.Quaternion().setFromUnitVectors(d, up) };
+    }
+    if (!sides[1] || !sides[-1]) return;
+    const smooth = (x, a, b) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+    const done = new Set(), inv = new THREE.Matrix4(), p = new THREE.Vector3(), rel = new THREE.Vector3(), rot = new THREE.Vector3();
+    for (const { mesh, info } of this.meshes.values()) {
+      const crossing = CROSSING.test(info.label);
+      if (!ARM.test(info.label) && !crossing) continue;
+      const geo = mesh.geometry; if (done.has(geo)) continue; done.add(geo);
+      mesh.updateWorldMatrix(true, false);
+      const centre = v.copy(geo.boundingSphere.center).applyMatrix4(mesh.matrixWorld);
+      const side = sides[centre.x >= 0 ? 1 : -1];
+      inv.copy(mesh.matrixWorld).invert();
+      const pos = geo.attributes.position, arr = pos.array;
+      if (!this.armOrig.has(geo)) this.armOrig.set(geo, arr.slice());
+      for (let i = 0; i < pos.count; i++) {
+        p.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld);
+        rel.subVectors(p, side.pivot);
+        const t = rel.dot(side.down);
+        let w = smooth(t, -0.02, 0.10);
+        if (crossing) { const r = rot.copy(rel).addScaledVector(side.down, -t).length(); w *= 1 - smooth(r, 0.06, 0.10); }
+        if (w <= 0) continue;
+        rot.copy(rel).applyQuaternion(side.q).add(side.pivot);  // where the rigid rotation would put it
+        p.lerp(rot, w).applyMatrix4(inv);
+        arr[i * 3] = p.x; arr[i * 3 + 1] = p.y; arr[i * 3 + 2] = p.z;
+      }
+      pos.needsUpdate = true; geo.computeVertexNormals(); geo.computeBoundingSphere();
+    }
+  }
   setPair(on) { this.pair = on; this.#repaint(); }
   setSex(sex) { this.body.setSex(sex); this.fitToBody(this.body.measure()); }
   setBody(mh, raw) { this.body.setParams(mh, raw); this.fitToBody(this.body.measure()); }
