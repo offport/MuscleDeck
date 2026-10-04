@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>MUSCLEDECK</title>
+<link rel="icon" type="image/svg+xml" href="./bat.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;450;500;600&family=Orbitron:wght@500;600;700&display=swap">
+<script>/* mounted under a path (Tailscale Serve: /muscledeck): every URL here is relative, so the path needs its trailing slash */
+if(!/\/$|\.[a-z0-9]+$/i.test(location.pathname)) location.replace(location.pathname+"/"+location.search+location.hash);</script>
+<script type="importmap">
+{ "imports": { "three": "./vendor/three/three.module.js", "three/addons/": "./vendor/three/addons/" } }
+</script>
+<link rel="stylesheet" href="./app/style.css">
+</head>
+<body>
+<canvas id="bgCanvas" aria-hidden="true"></canvas>
+
+<div class="deck">
+  <header class="top">
+    <div class="topleft">
+      <span class="wordmark">MUSCLEDECK</span>
+      <span class="statuschip"><span class="dot" id="statDot"></span><span id="statLabel">BOOT</span></span>
+    </div>
+    <div class="topmid" role="toolbar" aria-label="Layers">
+      <div class="seg" id="layers">
+        <button class="sbtn on" data-layer="skin" aria-pressed="true" title="Skin (1)">Skin</button>
+        <button class="sbtn on" data-layer="muscles" aria-pressed="true" title="Muscles (2)">Muscles</button>
+        <button class="sbtn on" data-layer="skeleton" aria-pressed="true" title="Skeleton (3)">Skeleton</button>
+      </div>
+      <div class="seg" id="sex">
+        <button class="sbtn on" data-sex="male" aria-pressed="true" title="Male body (M)">Male</button>
+        <button class="sbtn" data-sex="female" aria-pressed="false" title="Female body (F)">Female</button>
+      </div>
+      <button class="sbtn" id="bodyBtn" title="Height, weight, body fat (B)">Body <b id="bodySummary" class="mono"></b></button>
+    </div>
+    <div class="topright">
+      <div class="seg" id="views">
+        <button class="sbtn" data-view="front" title="Front">F</button>
+        <button class="sbtn" data-view="back" title="Back">B</button>
+        <button class="sbtn" data-view="left" title="Left">L</button>
+        <button class="sbtn" data-view="right" title="Right">R</button>
+        <button class="sbtn" data-view="reset" title="Reset view (0)">&#8634;</button>
+      </div>
+      <button class="sbtn" id="aboutBtn" title="Sources and licenses">i</button>
+    </div>
+  </header>
+
+  <main class="grid">
+    <!-- ============ LEFT: muscles + exercises ============ -->
+    <aside class="panel col colL"><i class="br"></i>
+      <div class="ph"><span class="k">Browse</span><span class="k dim" id="countsLabel"></span></div>
+      <div class="tabs" id="browseTabs">
+        <button class="tab on" data-tab="muscles">Muscles</button>
+        <button class="tab" data-tab="exercises">Exercises</button>
+      </div>
+      <div class="search"><input type="search" id="search" placeholder="search muscles or exercises&hellip;" spellcheck="false" autocomplete="off"><span class="k">/</span></div>
+      <div class="list" id="muscleList" data-tab="muscles"></div>
+      <div class="list hidden" id="exerciseList" data-tab="exercises"></div>
+    </aside>
+
+    <!-- ============ CENTRE: 3D ============ -->
+    <section class="panel stage"><i class="br"></i>
+      <div class="viewport" id="viewport">
+        <canvas id="gl"></canvas>
+        <div class="scan"></div>
+        <div class="tip" id="tip"></div>
+        <div class="loading" id="loading"><div class="big">LOADING</div><div id="loadingText">anatomy&hellip;</div><div class="bar"><i id="loadingBar"></i></div></div>
+        <div class="legend" id="legend">
+          <span class="k">Focus</span><span class="k">low</span><i class="ramp"></i><span class="k">top muscle</span>
+        </div>
+        <div class="vp-ops">
+          <label class="k" title="Skin opacity">Skin <input type="range" id="skinAlpha" min="0" max="1" step="0.05" value="0.45"></label>
+          <label class="k" title="Show left / right as one">Pair <input type="checkbox" id="pairSides" checked></label>
+          <label class="k" title="Fasciae, tendons, bursae (they cover the muscles)">Fascia <input type="checkbox" id="fascia"></label>
+          <label class="k" title="Slow turntable">Spin <input type="checkbox" id="spin"></label>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ RIGHT: detail ============ -->
+    <aside class="panel col colR"><i class="br"></i>
+      <div class="ph"><span class="k" id="detailKind">Detail</span><button class="mini" id="detailBack" hidden>&larr; back</button></div>
+      <div class="detail" id="detail">
+        <div class="empty">
+          <div class="big">SELECT</div>
+          <p>Click a muscle on the body, or pick an exercise, to see what works what.</p>
+          <p class="dim">Percentages are an estimated share of each exercise's focus, not EMG.</p>
+        </div>
+      </div>
+    </aside>
+  </main>
+</div>
+
+<!-- phone dock: one screen at a time, the 3D stays underneath -->
+<nav class="dock" id="dock" aria-label="Screens">
+  <button class="dk on" type="button" data-tab="body"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="2.5"/><path d="M8 10h8l-1.5 4.5v7h-5v-7z"/></svg>Body</button>
+  <button class="dk" type="button" data-tab="muscles"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 14c1-5 4-8 8-8s7 3 8 8c-2 2-5 3-8 3s-6-1-8-3z"/><path d="M12 6v11"/></svg>Muscles</button>
+  <button class="dk" type="button" data-tab="exercises"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v4M21 10v4M6 8v8M18 8v8M6 12h12"/></svg>Exercises</button>
+  <button class="dk" type="button" data-tab="detail"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="1.5"/><path d="M8 9h8M8 13h8M8 17h5"/></svg>Detail</button>
+</nav>
+
+<!-- body parameters -->
+<div class="scrim" id="bodyScrim">
+  <div class="drawer" role="dialog" aria-modal="true" aria-label="Body">
+    <header><span class="k">Body &middot; your numbers</span><span class="fc-place mono" id="bodyDerived"></span><button class="mini fc-close" id="bodyClose">Close</button></header>
+    <div class="body">
+      <div class="fields">
+        <div class="field"><label class="k" for="bHeight">Height (cm)</label><input type="number" id="bHeight" min="120" max="230" step="1" value="175"><input type="range" id="bHeightR" min="120" max="230" step="1" value="175"></div>
+        <div class="field"><label class="k" for="bWeight">Weight (kg)</label><input type="number" id="bWeight" min="35" max="200" step="0.5" value="75"><input type="range" id="bWeightR" min="35" max="200" step="0.5" value="75"></div>
+        <div class="field"><label class="k" for="bFat">Body fat (%)</label><input type="number" id="bFat" min="3" max="60" step="0.5" value="18"><input type="range" id="bFatR" min="3" max="60" step="0.5" value="18"></div>
+        <div class="field"><label class="k" for="bAge">Age</label><input type="number" id="bAge" min="15" max="90" step="1" value="30"><input type="range" id="bAgeR" min="15" max="90" step="1" value="30"></div>
+        <div class="field"><label class="k">Sex</label><div class="seg"><button class="sbtn on" data-bsex="male">Male</button><button class="sbtn" data-bsex="female">Female</button></div></div>
+      </div>
+      <div class="derived mono" id="bodyMetrics"></div>
+      <p class="drawernote">The body surface is MakeHuman's base mesh blended between its CC0 shape targets: sex, age, height, overall mass and muscle. Weight and body fat become BMI and fat-free mass index, which drive the mass and muscle targets. Muscles and bones underneath are a single adult male dataset, scaled to the body's height and proportions; they do not thicken with your numbers.</p>
+      <div class="drawerbtns"><button class="btn" id="bodyReset">Reset</button><button class="btn primary" id="bodyApply">Apply</button></div>
+    </div>
+  </div>
+</div>
+
+<!-- about / licenses -->
+<div class="scrim" id="aboutScrim">
+  <div class="drawer" role="dialog" aria-modal="true" aria-label="About">
+    <header><span class="k">MuscleDeck &middot; sources</span><button class="mini fc-close" id="aboutClose">Close</button></header>
+    <div class="body" id="aboutBody"></div>
+  </div>
+</div>
+
+<script type="module" src="./app/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,9 @@
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+__pycache__/
+*.pyc
+# big source archives and scratch exports (the built assets/ files are committed via LFS or kept local; see README)
+assets/_src/
+assets/makehuman/preview/

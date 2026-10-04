@@ -1,0 +1,212 @@
+/* body.js — the parametric skin: MakeHuman's hm08 base mesh blended between its CC0 shape
+   targets (sex, age, muscle, mass, height, proportions) in the browser, exactly as MakeHuman
+   does it: target weight = product of the factor values in the target's name, vertex = base +
+   sum(weight * delta). Data: assets/makehuman/{body.json, body.bin, targets.bin} written by
+   tools/export_mh.py (format muscledeck.mhbody/1, decimetres, Y up, +Z front).
+
+   The mesh is drawn as a translucent hologram shell over the anatomy. measure() reports the
+   body's height and its pelvis / chest widths so scene.js can scale the (single, male)
+   anatomy dataset to the body the user described. */
+import * as THREE from "three";
+import { fetchRetry } from "./data.js";
+
+const DM = 0.1;                                             // decimetres -> metres
+const VERT_SRC = /* glsl */`
+  varying vec3 vN; varying vec3 vV; varying float vY;
+  void main(){
+    vec4 wp = modelMatrix * vec4(position, 1.0);
+    vN = normalize(mat3(modelMatrix) * normal);
+    vV = normalize(cameraPosition - wp.xyz);
+    vY = wp.y;
+    gl_Position = projectionMatrix * viewMatrix * wp;
+  }`;
+const FRAG_SRC = /* glsl */`
+  uniform vec3 uColor; uniform vec3 uRim; uniform float uAlpha; uniform float uTime;
+  varying vec3 vN; varying vec3 vV; varying float vY;
+  void main(){
+    float f = pow(1.0 - clamp(dot(normalize(vN), normalize(vV)), 0.0, 1.0), 2.2);
+    float scan = 0.5 + 0.5 * sin(vY * 420.0 + uTime * 1.5);
+    vec3 col = mix(uColor, uRim, f) + uRim * 0.08 * scan;
+    float a = uAlpha * (0.55 + 0.85 * f) + 0.04 * scan * uAlpha;
+    gl_FragColor = vec4(col, clamp(a, 0.0, 1.0));
+  }`;
+
+export class ParametricBody {
+  constructor(group) {
+    this.group = group;
+    this.mesh = null; this.meta = null; this.base = null; this.targets = null; this.positions = null;
+    this.alpha = 0.45; this.sex = "male"; this.ready = false; this.raw = null;
+    this.params = { gender: 1, age: 0.5, muscle: 0.5, weight: 0.5, height: 0.5, proportions: 0.5, african: 1 / 3, asian: 1 / 3, caucasian: 1 / 3 };
+    this.material = new THREE.ShaderMaterial({
+      vertexShader: VERT_SRC, fragmentShader: FRAG_SRC, transparent: true, depthWrite: false, side: THREE.FrontSide,
+      uniforms: { uColor: { value: new THREE.Color("#17566d") }, uRim: { value: new THREE.Color("#35D6F5") }, uAlpha: { value: this.alpha }, uTime: { value: 0 } },
+    });
+    this._refMale = null;
+  }
+
+  async load(url, onProgress = () => {}) {
+    const dir = url.replace(/[^/]*$/, "");
+    onProgress("shape data", 0.1);
+    const meta = await (await fetchRetry(url)).json();
+    if (meta.format !== "muscledeck.mhbody/1") throw new Error("unexpected body format " + meta.format);
+    const [bin, tb, arms] = await Promise.all([
+      fetchRetry(dir + meta.mesh.file).then((r) => r.arrayBuffer()),
+      fetchRetry(dir + meta.targets.file).then((r) => r.arrayBuffer()),
+      fetchRetry(dir + "arms.json").then((r) => (r.ok ? r.json() : null)).catch(() => null),
+    ]);
+    // arms.json: MakeHuman rests in an A-pose; the anatomy stands arms-down, so the arms are
+    // posed down after every blend (single-joint LBS per segment, see tools/export_mh.py)
+    this.arms = arms;
+    this.armMask = new Uint8Array(meta.vertexCount);
+    if (arms) for (const side of Object.values(arms.sides)) for (const seg of [side.upper, side.lower]) for (let k = 0; k < seg.idx.length; k++) if (seg.w[k] > 0.5) this.armMask[seg.idx[k]] = 1;
+    onProgress("blending", 0.8);
+    const P = meta.mesh.positions, T = meta.mesh.triangles;
+    this.meta = meta;
+    this.base = new Float32Array(bin, P.byteOffset, P.count * 3);
+    this.nBody = meta.bodyVertexCount;
+    this.index = new Uint16Array(bin, T.byteOffset, T.count * 3);
+    this.targets = meta.targets.list.map((t) => ({ ...t, didx: new Uint16Array(tb, t.byteOffset, t.count), d: new Int16Array(tb, t.byteOffset + t.count * 2, t.count * 3) }));
+    this.positions = new Float32Array(this.base.length);
+    this.joints = meta.joints || null;
+
+    const geo = new THREE.BufferGeometry();
+    this.posAttr = new THREE.BufferAttribute(new Float32Array(this.nBody * 3), 3);
+    this.posAttr.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute("position", this.posAttr);
+    geo.setIndex(new THREE.BufferAttribute(this.index, 1));
+    this.mesh = new THREE.Mesh(geo, this.material);
+    this.mesh.scale.setScalar(DM);
+    this.mesh.renderOrder = 10;
+    this.mesh.frustumCulled = false;
+    this.group.add(this.mesh);
+
+    // the reference male (MakeHuman defaults, young adult): the anatomy dataset is scaled relative to him
+    this._refMale = this.#measureParams({ ...this.params, gender: 1, age: 0.5, muscle: 0.5, weight: 0.5, height: 0.5, proportions: 0.5 });
+    this.#rebuild();
+    this.ready = true;
+    onProgress("ready", 1);
+  }
+
+  /* ------------------------------------------------------------ MakeHuman macro weights */
+  static factors(s) {
+    const f = { male: s.gender, female: 1 - s.gender };
+    if (s.age < 0.5) { f.old = 0; f.baby = Math.max(0, 1 - s.age * 5.333); f.young = Math.max(0, (s.age - 0.1875) * 3.2); f.child = Math.max(0, Math.min(1, 5.333 * s.age) - f.young); }
+    else { f.baby = f.child = 0; f.old = Math.max(0, s.age * 2 - 1); f.young = 1 - f.old; }
+    for (const [k, v] of [["muscle", s.muscle], ["weight", s.weight], ["height", s.height]]) {
+      f["max" + k] = Math.max(0, v * 2 - 1); f["min" + k] = Math.max(0, 1 - v * 2); f["average" + k] = 1 - f["max" + k] - f["min" + k];
+    }
+    f.idealproportions = Math.max(0, s.proportions * 2 - 1); f.uncommonproportions = Math.max(0, 1 - s.proportions * 2);
+    f.regularproportions = 1 - Math.max(f.idealproportions, f.uncommonproportions);
+    const e = [s.african ?? 1 / 3, s.asian ?? 1 / 3, s.caucasian ?? 1 / 3], es = e[0] + e[1] + e[2];
+    [f.african, f.asian, f.caucasian] = e.map((x) => x / es);
+    return f;
+  }
+  blend(s, out) {
+    out.set(this.base);
+    const f = ParametricBody.factors(s);
+    for (const t of this.targets) {
+      let w = 1; for (const k of t.factors) { w *= f[k]; if (w === 0) break; }
+      if (w === 0) continue;
+      const ws = w * t.scale, n = t.count, didx = t.didx, d = t.d; let vi = 0;
+      for (let k = 0; k < n; k++) { vi += didx[k]; const o = vi * 3; out[o] += ws * d[k]; out[o + 1] += ws * d[n + k]; out[o + 2] += ws * d[2 * n + k]; }
+    }
+    if (this.arms) poseArmsDown(out, this.arms, this.armTargets);
+    return out;
+  }
+  /* directions (world/body frame, unit vectors) the arms should follow, from the anatomy's own bones:
+     { L: { upper, lower }, R: { upper, lower } } keyed by the side whose shoulder sits at +X / -X */
+  setArmTargets(t) { this.armTargets = t || null; if (this.ready) this.#rebuild(); }
+  /* x of each side's shoulder joint on the unposed base mesh, so the caller can match sides by sign */
+  shoulderX() {
+    if (!this.arms) return null;
+    const m = (idx) => idx.reduce((s, i) => s + this.base[3 * i], 0) / idx.length;
+    return { L: m(this.arms.sides.L.shoulder.idx), R: m(this.arms.sides.R.shoulder.idx) };
+  }
+
+  /* ------------------------------------------------------------ measurements (metres) */
+  #measureFrom(pos) {
+    const n = this.nBody; let minY = 1e9, maxY = -1e9, minZ = 1e9, maxZ = -1e9;
+    for (let i = 0; i < n; i++) { const y = pos[i * 3 + 1], z = pos[i * 3 + 2]; if (y < minY) minY = y; if (y > maxY) maxY = y; if (z < minZ) minZ = z; if (z > maxZ) maxZ = z; }
+    const h = maxY - minY;
+    // pelvis band (46-54% of height) and chest band (66-74%): torso silhouette widths, arm vertices
+    // masked out (arms.json weights), 98th percentile against stray vertices
+    const mask = this.armMask;
+    const band = (lo, hi) => { const xs = [], zs = []; for (let i = 0; i < n; i++) { if (mask && mask[i]) continue; const y = (pos[i * 3 + 1] - minY) / h; if (y >= lo && y <= hi) { xs.push(Math.abs(pos[i * 3])); zs.push(pos[i * 3 + 2]); } }
+      xs.sort((a, b) => a - b); zs.sort((a, b) => a - b); const q = (arr, p) => arr.length ? arr[Math.min(arr.length - 1, Math.floor(p * arr.length))] : 0;
+      return { w: 2 * q(xs, 0.98), d: q(zs, 0.99) - q(zs, 0.01), zc: (q(zs, 0.99) + q(zs, 0.01)) / 2 }; };
+    const pelvis = band(0.46, 0.54), chest = band(0.66, 0.74);
+    return { height: h * DM, pelvisW: pelvis.w * DM, pelvisD: pelvis.d * DM, pelvisZ: pelvis.zc * DM, chestW: chest.w * DM, chestD: chest.d * DM, chestZ: chest.zc * DM,
+      minY: minY * DM, depth: (maxZ - minZ) * DM };
+  }
+  #measureParams(p) { const tmp = new Float32Array(this.base.length); this.blend(p, tmp); return this.#measureFrom(tmp); }
+  /* what scene.fitToBody consumes: absolute height, plus widths relative to the reference male */
+  measure() {
+    if (!this.ready) return null;
+    const m = this.#measureFrom(this.positions), r = this._refMale;
+    return { height: m.height, pelvisW: m.pelvisW, chestW: m.chestW, pelvisD: m.pelvisD, chestD: m.chestD, depth: m.depth, minY: m.minY,
+      pelvisZ: m.pelvisZ, chestZ: m.chestZ,                     // floor frame: x, z as in the mesh, y shifted so the feet are at 0
+      rel: { height: m.height / r.height, pelvisW: m.pelvisW / r.pelvisW, chestW: m.chestW / r.chestW, depth: (m.pelvisD + m.chestD) / (r.pelvisD + r.chestD) },
+      refHeight: r.height };
+  }
+
+  /* ------------------------------------------------------------ rebuild on parameter change */
+  #rebuild() {
+    this.blend(this.params, this.positions);
+    const a = this.posAttr.array;
+    a.set(this.positions.subarray(0, this.nBody * 3));
+    // stand on the floor: y = 0 at the lowest body vertex
+    let minY = 1e9; for (let i = 1; i < a.length; i += 3) if (a[i] < minY) minY = a[i];
+    for (let i = 1; i < a.length; i += 3) a[i] -= minY;
+    this.posAttr.needsUpdate = true;
+    this.mesh.geometry.computeVertexNormals();
+    this.mesh.geometry.computeBoundingSphere();
+  }
+  setVisible(on) { this.group.visible = !!on; }
+  setAlpha(a) { this.alpha = a; this.material.uniforms.uAlpha.value = a; }
+  setSex(sex) { this.sex = sex; this.params.gender = sex === "female" ? 0 : 1; if (this.ready) this.#rebuild(); }
+  setParams(mh, raw) {
+    this.raw = raw || null;
+    Object.assign(this.params, mh || {});
+    if (this.ready) this.#rebuild();
+  }
+  tick(dt) { this.material.uniforms.uTime.value += dt; }
+}
+
+/* Mirrors tools/mh_body.py MHBody.pose_arms_down exactly (see assets/makehuman/README.md):
+   for each step, pivot and aim joints are the mean of their joint-cube vertices on the CURRENT
+   positions; R = minimal rotation taking unit(aim - pivot) onto -Y; p += w * (R(p - a) + a - p). */
+function poseArmsDown(P, arms, targets) {
+  const down = arms.down;
+  const mean = (idx) => { let x = 0, y = 0, z = 0; for (const i of idx) { x += P[3 * i]; y += P[3 * i + 1]; z += P[3 * i + 2]; } const n = idx.length; return [x / n, y / n, z / n]; };
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const unit = (a) => { const n = Math.hypot(a[0], a[1], a[2]); return [a[0] / n, a[1] / n, a[2] / n]; };
+  const mul = (A, B) => { const C = new Array(9).fill(0); for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) for (let k = 0; k < 3; k++) C[3 * i + j] += A[3 * i + k] * B[3 * k + j]; return C; };
+  const skew = (v) => [0, -v[2], v[1], v[2], 0, -v[0], -v[1], v[0], 0];
+  const I = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  function rotationBetween(a, b) {
+    a = unit(a); b = unit(b);
+    const v = cross(a, b), s = Math.hypot(v[0], v[1], v[2]), c = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    if (s < 1e-12) {
+      if (c > 0) return I.slice();
+      const p = Math.abs(a[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+      const K = skew(unit(cross(a, p))), KK = mul(K, K);
+      return I.map((x, k) => x + 2 * KK[k]);
+    }
+    const K = skew(v), KK = mul(K, K), f = (1 - c) / (s * s);
+    return I.map((x, k) => x + K[k] + KK[k] * f);
+  }
+  for (const step of arms.steps) {
+    const side = arms.sides[step.side], seg = side[step.segment];
+    const a = mean(side[step.pivot].idx), b = mean(side[step.aim].idx);
+    const want = (targets && targets[step.side] && targets[step.side][step.segment]) || down;
+    const R = rotationBetween([b[0] - a[0], b[1] - a[1], b[2] - a[2]], want);
+    const idx = seg.idx, w = seg.w;
+    for (let k = 0; k < idx.length; k++) {
+      const o = 3 * idx[k], wk = w[k];
+      const x = P[o] - a[0], y = P[o + 1] - a[1], z = P[o + 2] - a[2];
+      const rx = R[0] * x + R[1] * y + R[2] * z + a[0], ry = R[3] * x + R[4] * y + R[5] * z + a[1], rz = R[6] * x + R[7] * y + R[8] * z + a[2];
+      P[o] += wk * (rx - P[o]); P[o + 1] += wk * (ry - P[o + 1]); P[o + 2] += wk * (rz - P[o + 2]);
+    }
+  }
+  return P;
+}

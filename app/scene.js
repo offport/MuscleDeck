@@ -1,0 +1,343 @@
+/* scene.js — the 3D side: renderer, camera, HUD materials, layers, highlighting by
+   percentage, GPU picking (exact on million-triangle meshes), camera views, turntable.
+
+   Asset contract (assets/anatomy/index.json), produced by tools/build_anatomy.py:
+     { "units": "m", "files": ["muscles.glb", "skeleton.glb", ...],
+       "meshes": { "<mesh name in the GLB>": { "layer": "muscles|skeleton|skin",
+                   "muscle": "<canonical id>|null", "side": "L|R|C", "label": "Vastus lateralis" } },
+       "pose": { "shoulderY": ..., "hipY": ..., "height": ... } }
+   The body (skin) comes from body.js (MakeHuman, parametric); the anatomy is scaled to it. */
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { DRACOLoader } from "three/addons/loaders/DRACOLoader.js";
+import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
+import { ParametricBody } from "./body.js";
+
+const ACCENT = new THREE.Color("#35D6F5"), FOCUS = new THREE.Color("#FF5A3C"), AMBER = new THREE.Color("#FFB03C");
+const MUSCLE_BASE = new THREE.Color("#2E7CA0"), BONE_BASE = new THREE.Color("#C3D3DC"), DIM = new THREE.Color("#1A2A35");
+const VIEWS = { front: [0, 0, 1], back: [0, 0, -1], left: [-1, 0, 0], right: [1, 0, 0] };
+
+export class Scene {
+  constructor(canvas) {
+    this.canvas = canvas;
+    this.onPick = null; this.onHover = null;
+    this.layers = { skin: true, muscles: true, skeleton: true };
+    this.pair = true; this.selected = null; this.hovered = null; this.highlights = new Map();
+    this.meshes = new Map();                    // name -> { mesh, info }
+    this.byMuscle = new Map();                  // canonical id -> [mesh]
+    this.pickIds = new Map();                   // id number -> mesh
+    this.skinAlpha = 0.45;
+
+    const r = this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: "high-performance" });
+    r.setPixelRatio(Math.min(window.devicePixelRatio || 1, window.innerWidth <= 900 ? 1.5 : 2));   // phones: fewer pixels, more frames
+    r.outputColorSpace = THREE.SRGBColorSpace;
+    r.setClearColor(0x000000, 0);
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(32, 1, 0.05, 50);
+    this.camera.position.set(0, 1.0, 3.4);
+    this.controls = new OrbitControls(this.camera, canvas);
+    this.controls.target.set(0, 0.95, 0);
+    this.controls.enableDamping = true; this.controls.dampingFactor = 0.08;
+    this.controls.minDistance = 0.4; this.controls.maxDistance = 8; this.controls.autoRotateSpeed = 1.125;
+    // no start/end bookkeeping here: OrbitControls already pauses the turntable while a drag or a
+    // touch is in progress, and on phones a touch "end" is not always delivered, which left it stuck off
+
+    // HUD lighting: cool key, warm-less fill, cyan rim from behind
+    this.scene.add(new THREE.HemisphereLight(0x8fb3c6, 0x0a1119, 0.9));
+    const key = new THREE.DirectionalLight(0xffffff, 1.6); key.position.set(2, 3, 3); this.scene.add(key);
+    const fill = new THREE.DirectionalLight(0x9fd8ea, 0.5); fill.position.set(-3, 1, 1); this.scene.add(fill);
+    const rim = new THREE.DirectionalLight(0x35d6f5, 1.2); rim.position.set(0, 2, -4); this.scene.add(rim);
+    this.scene.add(this.#floor());
+
+    this.root = new THREE.Group(); this.scene.add(this.root);
+    this.anatomy = new THREE.Group(); this.root.add(this.anatomy);
+    this.groups = { skin: new THREE.Group(), muscles: new THREE.Group(), skeleton: new THREE.Group(), connective: new THREE.Group() };
+    this.anatomy.add(this.groups.muscles, this.groups.skeleton, this.groups.connective);
+    this.groups.connective.visible = false;                 // fasciae, tendons, bursae: off by default, they cover the muscles
+    this.root.add(this.groups.skin);
+
+    this.matMuscle = new THREE.MeshStandardMaterial({ color: MUSCLE_BASE, roughness: 0.62, metalness: 0.08 });
+    this.matBone = new THREE.MeshStandardMaterial({ color: BONE_BASE, roughness: 0.55, metalness: 0.05 });
+    this.matDim = new THREE.MeshStandardMaterial({ color: DIM, roughness: 0.8, metalness: 0.0, transparent: true, opacity: 0.55 });
+    this.matConnective = new THREE.MeshStandardMaterial({ color: new THREE.Color("#9fb7c4"), roughness: 0.7, metalness: 0.0, transparent: true, opacity: 0.6 });
+
+    // GPU picking: same geometries, flat id colours, 1x1 render target under the pointer
+    this.pickScene = new THREE.Scene(); this.pickRT = new THREE.WebGLRenderTarget(1, 1); this.pickBuf = new Uint8Array(4);
+    this.body = new ParametricBody(this.groups.skin);
+
+    this.#pointer();
+    this._raf = 0; this._clock = new THREE.Clock();
+    this.resize(); new ResizeObserver(() => this.resize()).observe(canvas.parentElement);
+    this.#loop();
+  }
+
+  /* ------------------------------------------------------------------ loading */
+  async load(index, onProgress = () => {}) {
+    this.index = index;
+    const loader = new GLTFLoader();
+    const draco = new DRACOLoader(); draco.setDecoderPath("./vendor/three/addons/libs/draco/gltf/"); loader.setDRACOLoader(draco);
+    loader.setMeshoptDecoder(MeshoptDecoder);
+    const files = index.files || [];
+    let done = 0;
+    for (const f of files) {
+      const once = () => new Promise((res, rej) => loader.load(`./assets/anatomy/${f}`, res,
+        (ev) => onProgress(`${f} ${ev.total ? Math.round(ev.loaded / ev.total * 100) + "%" : fmtMB(ev.loaded)}`, (done + (ev.total ? ev.loaded / ev.total : 0)) / files.length), rej));
+      let gltf;
+      try { gltf = await once(); }
+      catch (e) { onProgress(`${f} retry…`); await new Promise((r) => setTimeout(r, 600)); gltf = await once(); }   // one retry: Serve's sporadic 502
+      const pending = [];
+      gltf.scene.traverse((o) => { if (o.isMesh) pending.push(o); });           // adopting re-parents, so collect first
+      for (const o of pending) this.#adopt(o, index.meshes[originalName(o)]);
+      done++; onProgress(`${f} ready`, done / files.length);
+    }
+    this.#fitAnatomy();
+    this.setPair(this.pair);
+    return this;
+  }
+  #adopt(mesh, info) {
+    if (!info) { mesh.visible = false; return; }
+    mesh.geometry.computeBoundingSphere();
+    mesh.material = info.kind === "bone" ? this.matBone : info.kind === "connective" ? this.matConnective : this.matMuscle;
+    mesh.userData.info = info; mesh.userData.base = mesh.material;
+    mesh.castShadow = mesh.receiveShadow = false;
+    const target = info.kind === "connective" ? this.groups.connective : (this.groups[info.layer] || this.groups.muscles);
+    target.attach(mesh);
+    this.meshes.set(originalName(mesh) + "#" + this.meshes.size, { mesh, info });
+    if (info.muscle) (this.byMuscle.get(info.muscle) || this.byMuscle.set(info.muscle, []).get(info.muscle)).push(mesh);
+    if (info.layer !== "skin" && info.pick !== false) {       // pickable: flat colour id in the picking scene
+      const id = this.pickIds.size + 1; this.pickIds.set(id, mesh);
+      // the id must survive the colour pipeline byte-for-byte: set it in linear space (setHex would
+      // treat it as sRGB and convert), no tone mapping, and the render target has no colour space
+      const idColor = new THREE.Color().setRGB(((id >> 16) & 255) / 255, ((id >> 8) & 255) / 255, (id & 255) / 255, THREE.LinearSRGBColorSpace);
+      const pm = new THREE.Mesh(mesh.geometry, new THREE.MeshBasicMaterial({ color: idColor, toneMapped: false, fog: false }));
+      pm.matrixAutoUpdate = false; pm.userData.src = mesh; this.pickScene.add(pm); mesh.userData.pick = pm;
+    }
+  }
+  /* the anatomy comes in metres in anatomical position; the parametric body decides its final
+     height and widths (see fitToBody); until the body exists we centre it on the floor */
+  #fitAnatomy() {
+    const box = new THREE.Box3().setFromObject(this.anatomy);
+    if (box.isEmpty()) return;
+    this.anatomyBox = box.clone();
+    this.anatomyMeasure = this.#measureAnatomy(box);        // while the anatomy transform is still identity
+    this.armDirs = this.#armDirections();
+    const c = box.getCenter(new THREE.Vector3());
+    this.anatomy.position.set(-c.x, -box.min.y, -c.z);
+    this.anatomy.updateMatrixWorld(true);
+    this.controls.target.set(0, (box.max.y - box.min.y) * 0.54, 0);
+  }
+  /* torso silhouette of the anatomy itself (same bands as body.js), from the muscles that make the
+     torso's outline, plus the pelvis centre from the hip bones: what the skin has to wrap */
+  #measureAnatomy(box) {
+    const h = box.max.y - box.min.y, y0 = box.min.y;
+    const PELVIS = new Set(["glute_max", "glute_med", "tfl", "obliques", "rectus_abdominis", "hip_flexors", "adductors", "erector_spinae"]);
+    const CHEST = new Set(["pec_major_sternal", "pec_major_clavicular", "lats", "serratus_anterior", "teres_major", "erector_spinae", "traps_middle", "rhomboids", "obliques", "rectus_abdominis"]);
+    const acc = { pelvis: { x: 0, zmin: 1e9, zmax: -1e9 }, chest: { x: 0, zmin: 1e9, zmax: -1e9 } };
+    const v = new THREE.Vector3();
+    for (const { mesh, info } of this.meshes.values()) {
+      if (info.kind !== "muscle" || !info.muscle) continue;
+      const inP = PELVIS.has(info.muscle), inC = CHEST.has(info.muscle);
+      if (!inP && !inC) continue;
+      mesh.updateWorldMatrix(true, false);
+      const pos = mesh.geometry.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        v.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld);
+        const f = (v.y - y0) / h;
+        const band = f >= 0.46 && f <= 0.54 ? (inP ? acc.pelvis : null) : f >= 0.66 && f <= 0.74 ? (inC ? acc.chest : null) : null;
+        if (!band) continue;
+        const ax = Math.abs(v.x); if (ax > band.x) band.x = ax;
+        if (v.z < band.zmin) band.zmin = v.z; if (v.z > band.zmax) band.zmax = v.z;
+      }
+    }
+    const hip = new THREE.Box3();
+    for (const { mesh, info } of this.meshes.values()) if (info.label === "Hip bone" || info.label === "Sacrum") hip.expandByObject(mesh);
+    const hc = hip.isEmpty() ? box.getCenter(new THREE.Vector3()) : hip.getCenter(new THREE.Vector3());
+    return { height: h, pelvisW: 2 * acc.pelvis.x, chestW: 2 * acc.chest.x, pelvisD: acc.pelvis.zmax - acc.pelvis.zmin, chestD: acc.chest.zmax - acc.chest.zmin,
+      pelvisZ: (acc.pelvis.zmax + acc.pelvis.zmin) / 2, chestZ: (acc.chest.zmax + acc.chest.zmin) / 2, hipCenter: hc, minY: y0 };
+  }
+  /* principal axis of each humerus and radius, pointing down: the directions the skin's arms must take */
+  #armDirections() {
+    const out = {};
+    const v = new THREE.Vector3();
+    for (const { mesh, info } of this.meshes.values()) {
+      const m = /^(Humerus|Radius)$/.exec(info.label); if (!m || info.side === "C") continue;   // labels carry no side; info.side does
+      mesh.updateWorldMatrix(true, false);
+      const pos = mesh.geometry.attributes.position, n = pos.count;
+      let cx = 0, cy = 0, cz = 0;
+      for (let i = 0; i < n; i++) { v.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld); cx += v.x; cy += v.y; cz += v.z; }
+      cx /= n; cy /= n; cz /= n;
+      let xx = 0, xy = 0, xz = 0, yy = 0, yz = 0, zz = 0;
+      for (let i = 0; i < n; i++) { v.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld); const x = v.x - cx, y = v.y - cy, z = v.z - cz; xx += x * x; xy += x * y; xz += x * z; yy += y * y; yz += y * z; zz += z * z; }
+      let d = new THREE.Vector3(0, -1, 0);                        // power iteration on the covariance
+      for (let it = 0; it < 24; it++) d.set(xx * d.x + xy * d.y + xz * d.z, xy * d.x + yy * d.y + yz * d.z, xz * d.x + yz * d.y + zz * d.z).normalize();
+      if (d.y > 0) d.negate();
+      const side = cx >= 0 ? "+" : "-";                            // keyed by which side of the body the bone is on
+      (out[side] ||= {})[m[1] === "Humerus" ? "upper" : "lower"] = [d.x, d.y, d.z];
+    }
+    return out;
+  }
+  /* scale the (single, male) anatomy so its torso sits just inside the parametric body, then pose
+     the body's arms along the anatomy's arm bones */
+  fitToBody(m) {
+    if (!this.anatomyBox || !m) return;
+    const a = this.anatomyMeasure, SKIN = 0.012;                 // ~1.2 cm of skin and fat per side
+    const sy = (m.height - 0.01) / a.height;
+    const clamp = (s) => Math.max(0.88 * sy, Math.min(1.3 * sy, s));   // never squash or stretch the anatomy grotesquely
+    const sx = clamp(a.pelvisW > 0 && a.chestW > 0 ? ((m.pelvisW - 2 * SKIN) / a.pelvisW + (m.chestW - 2 * SKIN) / a.chestW) / 2 : sy);
+    const sz = clamp(a.pelvisD > 0 && a.chestD > 0 ? ((m.pelvisD - 2 * SKIN) / a.pelvisD + (m.chestD - 2 * SKIN) / a.chestD) / 2 : sy);
+    const c = this.anatomyBox.getCenter(new THREE.Vector3());
+    this.anatomy.scale.set(sx, sy, sz);
+    // x centred; feet on the floor; pelvis centre on the body's pelvis centre (depth)
+    const pelvisZ = m.pelvisZ != null ? m.pelvisZ : 0;
+    this.anatomy.position.set(-c.x * sx, -a.minY * sy, pelvisZ - a.pelvisZ * sz);
+    this.anatomy.updateMatrixWorld(true);
+    this.controls.target.set(0, m.height * 0.54, 0);
+    if (this.armDirs && this.body.setArmTargets) {
+      const sh = this.body.shoulderX();
+      if (sh) this.body.setArmTargets({ L: this.armDirs[sh.L >= 0 ? "+" : "-"], R: this.armDirs[sh.R >= 0 ? "+" : "-"] });
+    }
+  }
+
+  /* ------------------------------------------------------------------ layers / looks */
+  setLayer(name, on) { this.layers[name] = on; if (this.groups[name]) this.groups[name].visible = on; this.body.setVisible(this.layers.skin); }
+  setConnective(on) { this.groups.connective.visible = !!on; }
+  setSkinAlpha(a) { this.skinAlpha = a; this.body.setAlpha(a); }
+  setSpin(on) { this.spin = !!on; this.controls.autoRotate = this.spin; }
+  setPair(on) { this.pair = on; this.#repaint(); }
+  setSex(sex) { this.body.setSex(sex); this.fitToBody(this.body.measure()); }
+  setBody(mh, raw) { this.body.setParams(mh, raw); this.fitToBody(this.body.measure()); }
+  async loadBody(url, onProgress) { await this.body.load(url, onProgress); this.body.setAlpha(this.skinAlpha); this.fitToBody(this.body.measure()); }
+
+  /* highlight = { canonicalId: pct } ; the colour ramp is cyan -> amber -> focus red */
+  highlight(map) {
+    this.highlights = new Map(Object.entries(map || {}).map(([k, v]) => [k, +v]));
+    this.#repaint();
+  }
+  select(id) { this.selected = id; this.#repaint(); }
+  hover(id) { if (id === this.hovered) return; this.hovered = id; this.#repaint(); }
+  #repaint() {
+    const any = this.highlights.size > 0;
+    let top = 0; for (const v of this.highlights.values()) if (v > top) top = v;   // ramp is relative to the exercise's top muscle
+    for (const { mesh, info } of this.meshes.values()) {
+      if (info.kind !== "muscle") continue;
+      const pct = info.muscle ? this.highlights.get(info.muscle) : undefined;
+      const sel = info.muscle && this.selected === info.muscle, hov = info.muscle && this.hovered === info.muscle;
+      if (pct !== undefined || sel || hov) {
+        const m = mesh.userData.own || (mesh.userData.own = this.matMuscle.clone());
+        const t = pct === undefined ? 1 : Math.max(0.08, Math.min(1, pct / (top || 100)));
+        rampColor(m.color, t);
+        m.emissive.copy(m.color).multiplyScalar(sel ? 0.55 : hov ? 0.4 : 0.18 + 0.25 * t);
+        m.opacity = 1; m.transparent = false;
+        mesh.material = m;
+      } else {
+        mesh.material = any ? this.matDim : this.matMuscle;
+      }
+    }
+  }
+
+  /* ------------------------------------------------------------------ camera */
+  setView(name) {
+    const dist = this.camera.position.distanceTo(this.controls.target);
+    if (name === "reset") { this.#flyTo(new THREE.Vector3(0, 1.0, 3.4), new THREE.Vector3(0, (this.body.measure()?.height || 1.75) * 0.54, 0)); return; }
+    const d = VIEWS[name]; if (!d) return;
+    const t = this.controls.target.clone();
+    this.#flyTo(new THREE.Vector3(d[0], 0, d[2]).multiplyScalar(dist).add(t).setY(t.y + 0.05), t);
+  }
+  #flyTo(pos, target) {
+    const p0 = this.camera.position.clone(), t0 = this.controls.target.clone(), t1 = performance.now(), D = 520;
+    const step = () => {
+      const k = Math.min(1, (performance.now() - t1) / D), e = 1 - Math.pow(1 - k, 3);
+      this.camera.position.lerpVectors(p0, pos, e); this.controls.target.lerpVectors(t0, target, e);
+      if (k < 1) requestAnimationFrame(step);
+    };
+    step();
+  }
+  resize() {
+    const w = this.canvas.parentElement.clientWidth || 1, h = this.canvas.parentElement.clientHeight || 1;
+    this.renderer.setSize(w, h, false);
+    this.camera.aspect = w / h; this.camera.updateProjectionMatrix();
+  }
+
+  /* ------------------------------------------------------------------ pointer + GPU picking */
+  #pointer() {
+    const c = this.canvas; let moved = false, downAt = null, last = { x: 0, y: 0 };
+    c.addEventListener("pointerdown", (e) => { downAt = { x: e.clientX, y: e.clientY, t: performance.now() }; moved = false; });
+    c.addEventListener("pointermove", (e) => {
+      if (downAt && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 6) moved = true;
+      last = { x: e.clientX, y: e.clientY };
+      if (e.pointerType !== "touch") this.#queuePick(e, false);
+    });
+    c.addEventListener("pointerleave", () => { this.hover(null); this.onHover && this.onHover(null); });
+    c.addEventListener("pointerup", (e) => {
+      if (!downAt) return;
+      const quick = performance.now() - downAt.t < 450; downAt = null;
+      if (!moved && quick) this.#queuePick(e, true);
+    });
+  }
+  #queuePick(e, click) {
+    this._pickReq = { e, click };
+  }
+  #doPick({ e, click }) {
+    const rect = this.canvas.getBoundingClientRect();
+    const x = e.clientX - rect.left, y = e.clientY - rect.top;
+    const w = rect.width, h = rect.height;
+    if (x < 0 || y < 0 || x > w || y > h) return;
+    // render the picking scene for the one pixel under the pointer
+    for (const [id, mesh] of this.pickIds) {
+      const pm = mesh.userData.pick;
+      pm.visible = mesh.visible && mesh.parent.visible && this.anatomy.visible;
+      if (pm.visible) { pm.matrix.copy(mesh.matrixWorld); pm.matrixWorldNeedsUpdate = true; }
+    }
+    const pr = this.renderer.getPixelRatio();
+    this.camera.setViewOffset(this.renderer.domElement.width, this.renderer.domElement.height, Math.floor(x * pr), Math.floor(y * pr), 1, 1);
+    this.renderer.setRenderTarget(this.pickRT);
+    this.renderer.setClearColor(0x000000, 1); this.renderer.clear();
+    this.renderer.render(this.pickScene, this.camera);
+    this.renderer.readRenderTargetPixels(this.pickRT, 0, 0, 1, 1, this.pickBuf);
+    this.renderer.setRenderTarget(null); this.renderer.setClearColor(0x000000, 0);
+    this.camera.clearViewOffset();
+    const id = (this.pickBuf[0] << 16) | (this.pickBuf[1] << 8) | this.pickBuf[2];
+    const mesh = this.pickIds.get(id);
+    const info = mesh ? mesh.userData.info : null;
+    const muscle = info ? info.muscle : null;
+    if (click) { this.onPick && this.onPick(muscle, info); }
+    else { this.hover(muscle); this.onHover && this.onHover(muscle, e.clientX - rect.left, e.clientY - rect.top, info); }
+  }
+
+  /* ------------------------------------------------------------------ frame loop */
+  #loop() {
+    this._raf = requestAnimationFrame(() => this.#loop());
+    const dt = this._clock.getDelta();
+    this.controls.update(dt);                                  // time-based: the turntable turns at the same speed at any frame rate
+    this.body.tick(dt);
+    if (this.selected) {                                       // the selected muscle breathes
+      const k = 0.5 + 0.5 * Math.sin(performance.now() / 380);
+      for (const mesh of this.byMuscle.get(this.selected) || []) { const m = mesh.userData.own; if (m) m.emissiveIntensity = 0.6 + 0.6 * k; }
+    }
+    if (this._pickReq) { const r = this._pickReq; this._pickReq = null; this.#doPick(r); }
+    this.renderer.render(this.scene, this.camera);
+  }
+
+  #floor() {
+    const g = new THREE.Group();
+    const grid = new THREE.GridHelper(4, 32, 0x1f4657, 0x0f2130); grid.position.y = 0.001; g.add(grid);
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.62, 0.64, 96), new THREE.MeshBasicMaterial({ color: 0x35d6f5, transparent: true, opacity: 0.35, side: THREE.DoubleSide }));
+    ring.rotation.x = -Math.PI / 2; ring.position.y = 0.002; g.add(ring);
+    return g;
+  }
+}
+
+/* GLTFLoader sanitises node names (spaces -> _, dots removed) but keeps the original in userData.name;
+   a multi-primitive node becomes a Group holding the meshes, so walk up to find it. */
+function originalName(o) {
+  for (let n = o; n; n = n.parent) if (n.userData && n.userData.name) return n.userData.name;
+  return o.name;
+}
+function rampColor(out, t) {           // 0 -> dim cyan, 0.4 -> accent, 0.7 -> amber, 1 -> focus red
+  if (t < 0.4) out.copy(new THREE.Color("#1A3A4A")).lerp(ACCENT, t / 0.4);
+  else if (t < 0.7) out.copy(ACCENT).lerp(AMBER, (t - 0.4) / 0.3);
+  else out.copy(AMBER).lerp(FOCUS, (t - 0.7) / 0.3);
+  return out;
+}
+function fmtMB(b) { return (b / 1048576).toFixed(1) + " MB"; }
