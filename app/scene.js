@@ -264,7 +264,10 @@ export class Scene {
         rel.subVectors(p, side.pivot);
         const t = rel.dot(side.down);
         let w = smooth(t, -0.02, 0.10);
-        if (crossing) { const r = rot.copy(rel).addScaledVector(side.down, -t).length(); w *= 1 - smooth(r, 0.06, 0.10); }
+        if (crossing) {                                        // pecs, lats, teres, cuff: only the insertion near the humeral head follows the arm
+          const r = rot.copy(rel).addScaledVector(side.down, -t).length();
+          w = smooth(t, -0.02, 0.07) * (1 - smooth(t, 0.09, 0.16)) * (1 - smooth(r, 0.06, 0.10));
+        }
         if (w <= 0) continue;
         rot.copy(rel).applyQuaternion(side.q).add(side.pivot);  // where the rigid rotation would put it
         p.lerp(rot, w).applyMatrix4(inv);

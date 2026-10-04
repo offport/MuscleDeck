@@ -219,8 +219,23 @@ function poseArmsDown(P, arms, targets) {
     const want = (targets && targets[step.side] && targets[step.side][step.segment]) || down;
     const R = rotationBetween([b[0] - a[0], b[1] - a[1], b[2] - a[2]], want);
     const idx = seg.idx, w = seg.w;
+    // MakeHuman's arm weights reach far down the flank, which is right for the small swing into
+    // the hanging pose but drags a web of skin across the armpit when the arm goes out to the
+    // side. For a big swing of the upper arm, blend geometrically instead: only skin inside the
+    // arm's own cylinder moves, faded in over the first 10 cm from the shoulder (dm units).
+    const angle = Math.acos(Math.max(-1, Math.min(1, (R[0] + R[4] + R[8] - 1) / 2)));
+    const geo = angle > 1.0 && step.segment === "upper";
+    const ax = unit([b[0] - a[0], b[1] - a[1], b[2] - a[2]]);
+    const smooth = (x, lo, hi) => { const t = Math.max(0, Math.min(1, (x - lo) / (hi - lo))); return t * t * (3 - 2 * t); };
     for (let k = 0; k < idx.length; k++) {
-      const o = 3 * idx[k], wk = w[k];
+      const o = 3 * idx[k];
+      let wk = w[k];
+      if (geo) {
+        const dx = P[o] - a[0], dy = P[o + 1] - a[1], dz = P[o + 2] - a[2];
+        const t = dx * ax[0] + dy * ax[1] + dz * ax[2];
+        const r = Math.hypot(dx - t * ax[0], dy - t * ax[1], dz - t * ax[2]);
+        wk = smooth(t, -0.2, 1.0) * (1 - smooth(r, 0.75, 1.15));
+      }
       const x = P[o] - a[0], y = P[o + 1] - a[1], z = P[o + 2] - a[2];
       const rx = R[0] * x + R[1] * y + R[2] * z + a[0], ry = R[3] * x + R[4] * y + R[5] * z + a[1], rz = R[6] * x + R[7] * y + R[8] * z + a[2];
       P[o] += wk * (rx - P[o]); P[o + 1] += wk * (ry - P[o + 1]); P[o + 2] += wk * (rz - P[o + 2]);
