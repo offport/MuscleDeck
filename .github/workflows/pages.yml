@@ -1,0 +1,49 @@
+name: Deploy to GitHub Pages
+
+# MuscleDeck is static apart from the optional HEIM "Yours" endpoint (server.py); on Pages
+# that endpoint 404s and the page simply hides the "Yours" ordering. Only what the page needs
+# is published: no Python tools, no raw data sources.
+on:
+  workflow_dispatch:
+  # add `push: branches: [master]` once Pages is enabled for this repository
+  # (GitHub Free publishes Pages from public repositories only)
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Assemble the static site
+        run: |
+          set -e
+          mkdir -p site/data site/assets
+          cp index.html bat.svg README.md .nojekyll site/
+          cp -r app vendor docs site/
+          cp data/exercises.json data/exercises-upstream.json data/muscle-focus.json data/MUSCLE-FOCUS-NOTES.md site/data/
+          cp -r assets/anatomy assets/ex site/assets/
+          mkdir -p site/assets/makehuman
+          cp assets/makehuman/*.json assets/makehuman/*.bin assets/makehuman/*.gz assets/makehuman/README.md site/assets/makehuman/
+          echo "site size:" && du -sh site
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

@@ -207,7 +207,7 @@ export class Scene {
   setSpin(on) { this.spin = !!on; this.controls.autoRotate = this.spin; }
   setSpinSpeed(v) { this.controls.autoRotateSpeed = Math.max(0.05, +v || 1.125); }
 
-  /* ---- arms up / down: the arm structures rotate about the humeral head, blended in over the
+  /* ---- arms out / down: the arm structures rotate about the humeral head, blended in over the
      first 10 cm so the deltoid and the shoulder-crossing muscles stretch instead of tearing;
      the skin follows through its own arm targets (fitToBody) ---- */
   setArmsUp(on) {
@@ -243,8 +243,8 @@ export class Scene {
       let tMin = Infinity; for (let i = 0; i < n; i++) { const t = v.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld).sub(c).dot(d); if (t < tMin) tMin = t; }
       const pivot = c.clone().addScaledVector(d, tMin + 0.025);
       const sign = pivot.x >= 0 ? 1 : -1;
-      const up = new THREE.Vector3(sign * 0.5, 0.866, 0).normalize();           // 150 deg from hanging: a V overhead
-      sides[sign] = { pivot, down: d, q: new THREE.Quaternion().setFromUnitVectors(d, up) };
+      const out = new THREE.Vector3(sign, 0, 0);                                   // straight out to the side (T-pose)
+      sides[sign] = { pivot, down: d, q: new THREE.Quaternion().setFromUnitVectors(d, out) };
     }
     if (!sides[1] || !sides[-1]) return;
     const smooth = (x, a, b) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };

@@ -11,6 +11,24 @@ import * as THREE from "three";
 import { fetchRetry } from "./data.js";
 
 const DM = 0.1;                                             // decimetres -> metres
+
+/* The big binaries have gzipped twins (targets.bin 16.7 MB -> 4.7 MB). The Python server
+   serves the twin transparently; static hosts such as GitHub Pages do not compress binaries,
+   so fetch the twin ourselves and inflate it here when the browser can. */
+async function fetchBinary(url) {
+  if (typeof DecompressionStream === "function") {
+    try {
+      const r = await fetchRetry(url + ".gz");
+      if (r.ok) {
+        const raw = await r.arrayBuffer(), b = new Uint8Array(raw);
+        if (b.length > 2 && b[0] === 0x1f && b[1] === 0x8b)             // still gzip (a host may have inflated it already)
+          return await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
+        return raw;
+      }
+    } catch (e) { console.warn("gz twin unavailable for", url, e); }
+  }
+  return (await fetchRetry(url)).arrayBuffer();
+}
 const VERT_SRC = /* glsl */`
   varying vec3 vN; varying vec3 vV; varying float vY;
   void main(){
@@ -50,8 +68,8 @@ export class ParametricBody {
     const meta = await (await fetchRetry(url)).json();
     if (meta.format !== "muscledeck.mhbody/1") throw new Error("unexpected body format " + meta.format);
     const [bin, tb, arms] = await Promise.all([
-      fetchRetry(dir + meta.mesh.file).then((r) => r.arrayBuffer()),
-      fetchRetry(dir + meta.targets.file).then((r) => r.arrayBuffer()),
+      fetchBinary(dir + meta.mesh.file),
+      fetchBinary(dir + meta.targets.file),
       fetchRetry(dir + "arms.json").then((r) => (r.ok ? r.json() : null)).catch(() => null),
     ]);
     // arms.json: MakeHuman rests in an A-pose; the anatomy stands arms-down, so the arms are

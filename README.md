@@ -50,9 +50,9 @@ Captured in headless Chromium with software rendering; a real GPU looks the same
 - **Layers** (keys `1 2 3`): skin, muscles, skeleton. The skin opacity slider is under the
   model. **Fascia** shows the fasciae, tendons, bursae and retinacula, which are off by
   default because they cover the muscles.
-- **Arms** (`U`): arms down (the dataset's anatomical position) or raised in a V overhead. The
-  arm bones and muscles rotate about the humeral head, blended in over the first 10 cm so the
-  deltoid and the shoulder-crossing muscles stretch instead of tearing; the skin follows.
+- **Arms** (`U`): arms down (the dataset's anatomical position) or straight out to the sides.
+  The arm bones and muscles rotate about the humeral head, blended in over the first 10 cm so
+  the deltoid and the shoulder-crossing muscles stretch instead of tearing; the skin follows.
 - **Spin** and its **Speed** slider under the model: a time-based turntable (same speed at any
   frame rate).
 - **Male / Female** (`M` / `F`) and **Body** (`B`): height, weight, body fat % and age. The

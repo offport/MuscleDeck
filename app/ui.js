@@ -195,7 +195,7 @@ export function createUI(data, scene) {
   const armsBtn = $("#armsBtn");
   function setArms(up) {
     state.armsUp = !!up; scene.setArmsUp(state.armsUp);
-    armsBtn.innerHTML = state.armsUp ? "Arms &uarr;" : "Arms &darr;"; armsBtn.setAttribute("aria-pressed", state.armsUp); armsBtn.classList.toggle("on", state.armsUp);
+    armsBtn.innerHTML = state.armsUp ? "Arms &harr;" : "Arms &darr;"; armsBtn.setAttribute("aria-pressed", state.armsUp); armsBtn.classList.toggle("on", state.armsUp);
   }
   armsBtn.addEventListener("click", () => setArms(!state.armsUp));
   $("#fascia").addEventListener("change", (e) => scene.setConnective(e.target.checked));
