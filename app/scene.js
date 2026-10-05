@@ -16,6 +16,11 @@ import { ParametricBody } from "./body.js";
 
 const ACCENT = new THREE.Color("#35D6F5"), FOCUS = new THREE.Color("#FF5A3C"), AMBER = new THREE.Color("#FFB03C");
 const MUSCLE_BASE = new THREE.Color("#2E7CA0"), BONE_BASE = new THREE.Color("#C3D3DC"), DIM = new THREE.Color("#1A2A35");
+/* the arm as a set of structures: bones, hand bones, arm and hand muscles, their fasciae, sheaths and bursae
+   (used by the arms-up pose, the arm-length match and the hand stretch) */
+const ARM = /^(Humerus|Radius|Ulna)$|metacarpal bone|phalanx of .* finger of hand|^(Capitate|Hamate|Lunate|Pisiform|Scaphoid|Trapezium|Trapezoid|Triquetrum) bone|deltoid|biceps brachii|^brachialis|brachioradialis|coracobrachialis|triceps brachii|anconeus|pronator|supinator|flexor carpi|flexor digitorum (superficialis|profundus)|flexor pollicis|palmaris longus|extensor carpi|^extensor digitorum$|extensor digiti minimi|extensor indicis|extensor pollicis|abductor pollicis|adductor pollicis|opponens pollicis|opponens digiti minimi muscle of hand|(abductor|flexor) digiti minimi of hand|lumbrical muscles of hand|interossei muscles of hand|palmar interossei|antebrachial|brachial fascia|common flexor tendon sheath|coracobrachial bursa|sheath of digit of hand|deltoid fascia|dorsal fascia of hand|retinaculum of wrist|palmar aponeurosis|subacromial|subcutaneous acromial|subdeltoid|bursa of triceps|metacarpal ligament|sheaths of digits of hand|tendon sheath of (extensor (carpi|digiti minimi manus|digitorum and|pollicis)|extensors carpi|flexor (carpi|pollicis))|tendon sheath - abd\. pollicis/i;
+const CROSSING = /pectoralis major|latissimus|teres (major|minor)|infraspinatus|supraspinatus|subscapularis|pectoral fascia/i;
+
 const VIEWS = { front: [0, 0, 1], back: [0, 0, -1], left: [-1, 0, 0], right: [1, 0, 0] };
 
 export class Scene {
@@ -166,6 +171,7 @@ export class Scene {
       shoulder: sideMean(/^Clavicle$/, (b) => b.max.y),           // acromial end
       c7: c7 ? (c7.min.y + c7.max.y) / 2 : null,
       skullTop: skull ? skull.max.y : box.max.y,
+      skullBackZ: skull ? skull.min.z : null,                     // occiput: the skin's scalp sits ~6 mm behind it
     };
     return { height: h, pelvisW: 2 * acc.pelvis.x, chestW: 2 * acc.chest.x, pelvisD: acc.pelvis.zmax - acc.pelvis.zmin, chestD: acc.chest.zmax - acc.chest.zmin,
       pelvisZ: (acc.pelvis.zmax + acc.pelvis.zmin) / 2, chestZ: (acc.chest.zmax + acc.chest.zmin) / 2, hipCenter: hc, minY: y0, landmarks, cx: box.getCenter(new THREE.Vector3()).x };
@@ -191,9 +197,25 @@ export class Scene {
       const side = cx >= 0 ? "+" : "-";                            // keyed by which side of the body the bone is on
       (out[side] ||= {})[m[1] === "Humerus" ? "upper" : "lower"] = [d.x, d.y, d.z];
     }
+    const boxOf = (re, side) => { const b = new THREE.Box3(); for (const { mesh, info } of this.meshes.values()) if (re.test(info.label) && info.side === side) { mesh.updateWorldMatrix(true, false); b.expandByObject(mesh); } return b.isEmpty() ? null : b; };
+    // hands: where the thumb points (anatomical position: out to the side) and how long the hand is,
+    // from the carpals, the thumb's distal phalanx and the middle finger's distal phalanx
+    for (const side of ["L", "R"]) {
+      const carp = boxOf(/^(Lunate|Scaphoid|Capitate|Hamate|Triquetrum|Pisiform|Trapezium|Trapezoid) bone$/, side);
+      const thumb = boxOf(/^Distal phalanx of first finger of hand$/, side), mid = boxOf(/^Distal phalanx of third finger of hand$/, side);
+      const rad = boxOf(/^Radius$/, side);
+      if (!carp || !thumb || !mid || !rad) continue;
+      const c = carp.getCenter(new THREE.Vector3()), t = thumb.getCenter(new THREE.Vector3()), m = mid.getCenter(new THREE.Vector3());
+      const axis = new THREE.Vector3(0, -1, 0);                     // forearm axis: the radius, proximal -> distal (down when the arms hang)
+      const rc = rad.getCenter(new THREE.Vector3()); axis.set(c.x - rc.x, c.y - rc.y, c.z - rc.z).normalize();
+      const dir = t.clone().sub(c); dir.addScaledVector(axis, -dir.dot(axis)).normalize();
+      const key = c.x >= 0 ? "+" : "-";
+      (out[key] ||= {}).hand = { thumb: dir.toArray(), carpal: c.toArray(), tip: m.toArray(), length: m.distanceTo(c), axis: axis.toArray() };
+      const hum = boxOf(/^Humerus$/, side);
+      if (hum) { const sc = hum.getCenter(new THREE.Vector3()); sc.y = hum.max.y - 0.025; out[key].shoulder = sc.toArray(); }   // glenohumeral centre
+    }
     // legs: joint to joint (the femur's principal axis runs through its bowed shaft and neck, which
     // would tilt the shin backwards): hip = femoral head, knee = patella centre, ankle = talus centre
-    const boxOf = (re, side) => { const b = new THREE.Box3(); for (const { mesh, info } of this.meshes.values()) if (re.test(info.label) && info.side === side) { mesh.updateWorldMatrix(true, false); b.expandByObject(mesh); } return b.isEmpty() ? null : b; };
     for (const side of ["L", "R"]) {
       const fem = boxOf(/^Femur$/, side), pat = boxOf(/^Patella$/, side), tal = boxOf(/^Talus$/, side);
       if (!fem || !tal) continue;
@@ -242,8 +264,18 @@ export class Scene {
       const [y0, s0] = pairs[i - 1], [y1, s1] = pairs[i];
       return s0 + (y - y0) * (s1 - s0) / Math.max(1e-6, y1 - y0);
     };
-    this.vmap = { pairs, sx, sy, sz };
-    // 3. bake: x and z scaled about the dataset's own centre lines, y through the map
+    // the skull's depth: the dataset's spine leans differently, leaving the occiput poking out of the scalp;
+    // shift the head forward so the back of the skull sits 6 mm inside the skin, ramped in from the shoulders
+    let dzHead = 0, yShoulder = 0, yHead = 0;
+    if (L && L.head_back && a.landmarks.skullBackZ != null) {
+      yShoulder = mean("clavicle.L____tail", "clavicle.R____tail") || 0; yHead = L.head_back[1];
+      dzHead = (L.head_back[2] + 0.006) - ((a.landmarks.skullBackZ - a.pelvisZ) * sz + pelvisZ);
+      dzHead = Math.max(-0.06, Math.min(0.06, dzHead));
+    }
+    const smooth = (x, lo, hi) => { const t = Math.max(0, Math.min(1, (x - lo) / (hi - lo))); return t * t * (3 - 2 * t); };
+    const zshift = (y) => dzHead && yHead > yShoulder ? dzHead * smooth(y, yShoulder, yHead) : 0;
+    this.vmap = { pairs, sx, sy, sz, dzHead };
+    // 3. bake: x and z scaled about the dataset's own centre lines, y through the map, the head shifted
     const cx = a.cx, pz = a.pelvisZ;
     this.anatomy.position.set(0, 0, 0); this.anatomy.scale.set(1, 1, 1); this.anatomy.updateMatrixWorld(true);
     this.armOrig = new Map();
@@ -255,16 +287,85 @@ export class Scene {
       const arr = geo.attributes.position.array;
       for (let i = 0; i < arr.length; i += 3) {
         p.set(base[i], base[i + 1], base[i + 2]).applyMatrix4(M);
-        p.set((p.x - cx) * sx, ymap(p.y), (p.z - pz) * sz + pelvisZ).applyMatrix4(inv);
+        const yy = ymap(p.y);
+        p.set((p.x - cx) * sx, yy, (p.z - pz) * sz + pelvisZ + zshift(yy)).applyMatrix4(inv);
         arr[i] = p.x; arr[i + 1] = p.y; arr[i + 2] = p.z;
       }
       geo.attributes.position.needsUpdate = true; geo.computeVertexNormals(); geo.computeBoundingBox(); geo.computeBoundingSphere();
     }
+    // 4. the dataset's arms are its own body's length and its hands a quarter smaller than an adult's:
+    //    match shoulder -> wrist to the skin's arm, then stretch everything beyond the wrist to the skin's hand length
+    this.armDirs = this.#armDirections();
+    this.#scaleArms(L);
+    this.armDirs = this.#armDirections();
+    this.#scaleHands(L);
     if (this.armsUp) this.#deformArms(true);
     this.controls.target.set(0, m.height * 0.54, 0);
-    // 4. the limbs again, now along the fitted bones
+    // 5. the limbs again, now along the fitted bones
     this.armDirs = this.#armDirections();
     this.#poseSkin();
+  }
+  /* scale the anatomy's hands about the carpal centre, along the forearm axis and across it, so the middle
+     fingertip lands where the skin's does; every mesh with vertices beyond the wrist line takes part
+     (the long flexor and extensor tendons run into the fingers), blended in over the first 3 cm */
+  #scaleArms(L) {
+    if (!L || !this.armDirs) return;
+    const sides = [];
+    for (const key of ["+", "-"]) {
+      const d = this.armDirs[key]; if (!d || !d.hand || !d.shoulder || !d.upper) continue;
+      const sideName = key === "+" ? (this.body.shoulderX().L >= 0 ? "L" : "R") : (this.body.shoulderX().L >= 0 ? "R" : "L");
+      const sh = L[`upperarm01.${sideName}____head`], w = L[`wrist.${sideName}____head`]; if (!sh || !w) continue;
+      const skinLen = Math.hypot(w[0] - sh[0], w[1] - sh[1], w[2] - sh[2]);
+      const boneLen = Math.hypot(d.hand.carpal[0] - d.shoulder[0], d.hand.carpal[1] - d.shoulder[1], d.hand.carpal[2] - d.shoulder[2]);
+      if (!boneLen) continue;
+      sides.push({ c: new THREE.Vector3().fromArray(d.shoulder), axis: new THREE.Vector3().fromArray(d.upper).normalize(), s: Math.max(0.8, Math.min(1.25, skinLen / boneLen)) });
+    }
+    this.armScale = sides.map((x) => +x.s.toFixed(3));
+    this.#scaleLimb(sides, 0.0, 0.06);
+  }
+  /* scale arm structures about a pivot (shoulder or carpal centre) for vertices past the pivot along the limb axis,
+     blended in over [t0, t1] along the axis so nothing creases */
+  #scaleLimb(sides, t0, t1) {
+    if (!sides.length) return;
+    const smooth = (x, lo, hi) => { const t = Math.max(0, Math.min(1, (x - lo) / (hi - lo))); return t * t * (3 - 2 * t); };
+    const p = new THREE.Vector3(), rel = new THREE.Vector3(), inv = new THREE.Matrix4(), done = new Set();
+    for (const { mesh, info } of this.meshes.values()) {
+      if (!ARM.test(info.label)) continue;
+      const geo = mesh.geometry; if (done.has(geo)) continue; done.add(geo);
+      mesh.updateWorldMatrix(true, false);
+      const sph = geo.boundingSphere; if (!sph) continue;
+      const centre = p.copy(sph.center).applyMatrix4(mesh.matrixWorld);
+      const side = sides.reduce((best, x) => (centre.distanceTo(x.c) < centre.distanceTo(best.c) ? x : best), sides[0]);
+      if (Math.abs(side.s - 1) < 1e-3) continue;
+      inv.copy(mesh.matrixWorld).invert();
+      const pos = geo.attributes.position, arr = pos.array; let touched = false;
+      for (let i = 0; i < pos.count; i++) {
+        p.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld);
+        rel.subVectors(p, side.c);
+        const t = rel.dot(side.axis); if (t <= t0 - 0.01) continue;
+        const k = 1 + (side.s - 1) * smooth(t, t0 - 0.01, t1);
+        p.copy(side.c).addScaledVector(rel, k).applyMatrix4(inv);
+        arr[i * 3] = p.x; arr[i * 3 + 1] = p.y; arr[i * 3 + 2] = p.z; touched = true;
+      }
+      if (touched) { pos.needsUpdate = true; geo.computeVertexNormals(); geo.computeBoundingBox(); geo.computeBoundingSphere(); }
+    }
+  }
+  #scaleHands(L) {
+    if (!L || !this.armDirs) return;
+    const smooth = (x, lo, hi) => { const t = Math.max(0, Math.min(1, (x - lo) / (hi - lo))); return t * t * (3 - 2 * t); };
+    const sides = [];
+    for (const key of ["+", "-"]) {
+      const h = this.armDirs[key] && this.armDirs[key].hand; if (!h) continue;
+      const sideName = key === "+" ? (this.body.shoulderX().L >= 0 ? "L" : "R") : (this.body.shoulderX().L >= 0 ? "R" : "L");
+      const w = L[`wrist.${sideName}____head`], tip = L[`finger3-3.${sideName}____tail`];
+      if (!w || !tip || !h.length) continue;
+      const skinLen = Math.hypot(tip[0] - w[0], tip[1] - w[1], tip[2] - w[2]);
+      const s = Math.max(0.8, Math.min(1.6, skinLen / h.length));
+      sides.push({ c: new THREE.Vector3().fromArray(h.carpal), axis: new THREE.Vector3().fromArray(h.axis), s });
+    }
+    if (!sides.length) return;
+    this.handScale = sides.map((x) => +x.s.toFixed(3));
+    this.#scaleLimb(sides, 0.0, 0.03);
   }
   /* aim the skin's arms and legs along the anatomy's humerus/radius and femur/tibia (sides matched by x sign) */
   #poseSkin() {
@@ -273,7 +374,11 @@ export class Scene {
     const pick = (x, k) => dirs[x >= 0 ? "+" : "-"] && dirs[x >= 0 ? "+" : "-"][k];
     const arms = sh ? { L: { upper: pick(sh.L, "upper"), lower: pick(sh.L, "lower") }, R: { upper: pick(sh.R, "upper"), lower: pick(sh.R, "lower") } } : null;
     const legs = hp ? { L: { upper: pick(hp.L, "legUpper"), lower: pick(hp.L, "legLower") }, R: { upper: pick(hp.R, "legUpper"), lower: pick(hp.R, "legLower") } } : null;
-    this.body.setPoseTargets({ arms, legs });
+    const hand = (x) => { const h = pick(x, "hand"); return h ? h.thumb : null; };
+    const aim = (x) => { const h = pick(x, "hand"); if (!h) return null; const d = [h.tip[0] - h.carpal[0], h.tip[1] - h.carpal[1], h.tip[2] - h.carpal[2]], n = Math.hypot(...d) || 1; return { hand: d.map((v) => v / n) }; };
+    const hands = sh ? { L: hand(sh.L), R: hand(sh.R) } : null;
+    const handAim = sh ? { L: aim(sh.L), R: aim(sh.R) } : null;
+    this.body.setPoseTargets({ arms, legs, hands, handAim });
   }
 
   /* ------------------------------------------------------------------ layers / looks */
@@ -299,8 +404,6 @@ export class Scene {
       geo.computeVertexNormals(); geo.computeBoundingSphere();
     }
     if (!on) return;
-    const ARM = /^(Humerus|Radius|Ulna)$|metacarpal bone|phalanx of .* finger of hand|^(Capitate|Hamate|Lunate|Pisiform|Scaphoid|Trapezium|Trapezoid|Triquetrum) bone|deltoid|biceps brachii|^brachialis|brachioradialis|coracobrachialis|triceps brachii|anconeus|pronator|supinator|flexor carpi|flexor digitorum (superficialis|profundus)|flexor pollicis|palmaris longus|extensor carpi|^extensor digitorum$|extensor digiti minimi|extensor indicis|extensor pollicis|abductor pollicis|adductor pollicis|opponens pollicis|opponens digiti minimi muscle of hand|(abductor|flexor) digiti minimi of hand|lumbrical muscles of hand|interossei muscles of hand|palmar interossei|antebrachial|brachial fascia|common flexor tendon sheath|coracobrachial bursa|sheath of digit of hand|deltoid fascia|dorsal fascia of hand|retinaculum of wrist|palmar aponeurosis|subacromial|subcutaneous acromial|subdeltoid|bursa of triceps|metacarpal ligament|sheaths of digits of hand|tendon sheath of (extensor (carpi|digiti minimi manus|digitorum and|pollicis)|extensors carpi|flexor (carpi|pollicis))|tendon sheath - abd\. pollicis/i;
-    const CROSSING = /pectoralis major|latissimus|teres (major|minor)|infraspinatus|supraspinatus|subscapularis|pectoral fascia/i;
     // per side: pivot (humeral head) and the arm's current direction, from the humerus
     const sides = {};
     const v = new THREE.Vector3();

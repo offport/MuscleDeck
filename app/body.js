@@ -70,16 +70,18 @@ export class ParametricBody {
     onProgress("shape data", 0.1);
     const meta = await (await fetchRetry(url)).json();
     if (meta.format !== "muscledeck.mhbody/1") throw new Error("unexpected body format " + meta.format);
-    const [bin, tb, arms, legs] = await Promise.all([
+    const [bin, tb, arms, legs, hands] = await Promise.all([
       fetchBinary(dir + meta.mesh.file),
       fetchBinary(dir + meta.targets.file),
       fetchRetry(dir + "arms.json").then((r) => (r.ok ? r.json() : null)).catch(() => null),
       fetchRetry(dir + (meta.legs?.file || "legs.json")).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+      fetchRetry(dir + (meta.hands?.file || "hands.json")).then((r) => (r.ok ? r.json() : null)).catch(() => null),
     ]);
     // arms.json: MakeHuman rests in an A-pose; the anatomy stands arms-down, so the arms are
     // posed down after every blend (single-joint LBS per segment, see tools/export_mh.py)
     this.arms = arms;
     this.legs = legs;                                        // same chain format as arms.json: hip -> knee -> ankle
+    this.hands = hands;                                      // one step per hand: wrist -> middle fingertip
     this.armMask = new Uint8Array(meta.vertexCount);
     if (arms) for (const side of Object.values(arms.sides)) for (const seg of [side.upper, side.lower]) for (let k = 0; k < seg.idx.length; k++) if (seg.w[k] > 0.5) this.armMask[seg.idx[k]] = 1;
     onProgress("blending", 0.8);
@@ -134,6 +136,8 @@ export class ParametricBody {
       for (let k = 0; k < n; k++) { vi += didx[k]; const o = vi * 3; out[o] += ws * d[k]; out[o + 1] += ws * d[n + k]; out[o + 2] += ws * d[2 * n + k]; }
     }
     if (this.arms) poseChain(out, this.arms, this.armTargets);
+    if (this.arms && this.handRoll && this.joints) rollForearms(out, this.arms, this.handRoll, this.joints);
+    if (this.hands && this.handAim) poseChain(out, this.hands, this.handAim);
     if (this.legs) poseChain(out, this.legs, this.legTargets);
     return out;
   }
@@ -142,7 +146,7 @@ export class ParametricBody {
   setArmTargets(t) { this.armTargets = t || null; if (this.ready) this.#rebuild(); }
   setLegTargets(t) { this.legTargets = t || null; if (this.ready) this.#rebuild(); }
   /* both at once (one rebuild): { arms: {L:{upper,lower}, R:{...}}, legs: {L:{upper,lower}, R:{...}} } */
-  setPoseTargets({ arms, legs } = {}) { this.armTargets = arms || null; this.legTargets = legs || null; if (this.ready) this.#rebuild(); }
+  setPoseTargets({ arms, legs, hands, handAim } = {}) { this.armTargets = arms || null; this.legTargets = legs || null; this.handRoll = hands || null; this.handAim = handAim || null; if (this.ready) this.#rebuild(); }
   /* x of each side's shoulder / hip joint on the unposed base mesh, so the caller can match sides by sign */
   shoulderX() {
     if (!this.arms) return null;
@@ -165,6 +169,13 @@ export class ParametricBody {
     for (const [name, idx] of Object.entries(this.joints)) {
       let x = 0, y = 0, z = 0; for (const i of idx) { x += P[3 * i]; y += P[3 * i + 1]; z += P[3 * i + 2]; }
       const k = idx.length; out[name] = [x / k * DM, (y / k - minY) * DM, z / k * DM];
+    }
+    // the head as a volume: back of the skull line (min z) and the vertical centre of the vertices above the
+    // skull-base joint (minus 8 cm so the jaw counts), within 12 cm of the midline so the shoulders do not
+    if (out.head____head) {
+      const yb = out.head____head[1] / DM + minY - 0.8; let zmin = 1e9, ymax = -1e9, ymin = 1e9;
+      for (let i = 0; i < n; i++) { const y = P[3 * i + 1]; if (y < yb || Math.abs(P[3 * i]) > 1.2) continue; const z = P[3 * i + 2]; if (z < zmin) zmin = z; if (y > ymax) ymax = y; if (y < ymin) ymin = y; }
+      out.head_back = [0, ((ymax + ymin) / 2 - minY) * DM, zmin * DM];
     }
     return out;
   }
@@ -216,6 +227,40 @@ export class ParametricBody {
     if (this.ready) this.#rebuild();
   }
   tick(dt) { this.material.uniforms.uTime.value += dt; }
+}
+
+/* Roll each forearm (and hand) about its own axis so the skin's thumb points where the anatomy's does:
+   MakeHuman hangs the hands palm-in (thumbs forward), Z-Anatomy stands in anatomical position (palms
+   forward, thumbs out). targets[side] = unit vector of the anatomy's thumb direction; the lower-arm
+   weights of arms.json carry the rotation (the forearm twists as a whole, like supination). */
+function rollForearms(P, arms, targets, joints) {
+  const mean = (idx) => { let x = 0, y = 0, z = 0; for (const i of idx) { x += P[3 * i]; y += P[3 * i + 1]; z += P[3 * i + 2]; } const n = idx.length; return [x / n, y / n, z / n]; };
+  const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const unit = (a) => { const n = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / n, a[1] / n, a[2] / n]; };
+  const perp = (v, ax) => { const t = dot(v, ax); return [v[0] - t * ax[0], v[1] - t * ax[1], v[2] - t * ax[2]]; };
+  for (const side of ["L", "R"]) {
+    const want = targets[side], seg = arms.sides[side] && arms.sides[side].lower;
+    const jw = joints[`wrist.${side}____head`], je = joints[`lowerarm01.${side}____head`], jt = joints[`finger1-3.${side}____tail`];
+    if (!want || !seg || !jw || !je || !jt) continue;
+    const wrist = mean(jw), elbow = mean(je), ax = unit(sub(wrist, elbow));
+    const have = unit(perp(sub(mean(jt), wrist), ax)), goal = unit(perp(want, ax));
+    const s = dot(cross(have, goal), ax), c = Math.max(-1, Math.min(1, dot(have, goal)));
+    const ang = Math.atan2(s, c);
+    if (Math.abs(ang) < 1e-3) continue;
+    // Rodrigues about ax through the elbow, LBS-weighted
+    const K = [0, -ax[2], ax[1], ax[2], 0, -ax[0], -ax[1], ax[0], 0];
+    const sn = Math.sin(ang), cs = 1 - Math.cos(ang);
+    const R = [1, 0, 0, 0, 1, 0, 0, 0, 1].map((v, k) => v + sn * K[k]);
+    for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) { let kk = 0; for (let m = 0; m < 3; m++) kk += K[3 * i + m] * K[3 * m + j]; R[3 * i + j] += cs * kk; }
+    for (let k = 0; k < seg.idx.length; k++) {
+      const o = 3 * seg.idx[k], w = seg.w[k];
+      const x = P[o] - elbow[0], y = P[o + 1] - elbow[1], z = P[o + 2] - elbow[2];
+      const rx = R[0] * x + R[1] * y + R[2] * z + elbow[0], ry = R[3] * x + R[4] * y + R[5] * z + elbow[1], rz = R[6] * x + R[7] * y + R[8] * z + elbow[2];
+      P[o] += w * (rx - P[o]); P[o + 1] += w * (ry - P[o + 1]); P[o + 2] += w * (rz - P[o + 2]);
+    }
+  }
+  return P;
 }
 
 /* Mirrors tools/mh_body.py MHBody.pose_arms_down exactly (see assets/makehuman/README.md), for any

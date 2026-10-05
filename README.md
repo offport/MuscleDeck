@@ -58,7 +58,10 @@ Captured in headless Chromium with software rendering; a real GPU looks the same
   are posed along the anatomy's humerus, radius, femur and tibia (`arms.json`, `legs.json`),
   and the anatomy's height is mapped onto the skin band by band (floor, ankles, knees, pelvis,
   shoulders, skull) rather than with one scale, which had left the skeleton's knees 7 cm
-  below the skin's.
+  below the skin's. The skull is shifted forward so the occiput sits inside the scalp (the two
+  datasets' spines lean differently), the skin's forearms roll so its thumbs point where the
+  anatomy's do (palms forward, the anatomical position), and the anatomy's hands, a quarter
+  smaller than an adult's, are stretched to the skin's hand length.
 - **Spin** and its **Speed** slider under the model: a time-based turntable (same speed at any
   frame rate).
 - **Male / Female** (`M` / `F`) and **Body** (`B`): height, weight, body fat % and age. The

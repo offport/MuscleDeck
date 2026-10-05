@@ -267,7 +267,7 @@ unchanged, depth 47.72 -> 31.10 cm.
 * `tools/export_mh.py` - writes this folder (`--ages all`, `--dry-run`, `--previews`, `--no-gz`).
 * `tools/fetch_mh_source.py` - blob-less sparse git checkout of the needed MakeHuman files into `assets/_src/makehuman`.
 
-## legs.json and the landmark joints (added 2026-10-05)
+## legs.json, hands.json and the landmark joints (added 2026-10-05)
 
 `legs.json` is `arms.json`'s twin for the legs: per side the hip, knee and ankle joint cubes and
 the summed subtree skin weights of `upperleg01` (thigh) and `lowerleg01` (shin, foot and toes),
@@ -277,3 +277,9 @@ together. `body.json` also carries `joints`: 22 landmark joint cubes (top of hea
 shoulder, elbow and wrist joints, pelvis centre, hips, knees, ankles, toes) so the page can report
 where the skin's joints are and fit the anatomy's height onto them band by band. Both are written
 by `tools/legs_from_skeleton.py` from `skeleton.json` (export_mh.py calls it at the end of an export).
+
+`hands.json` is a one-step chain per hand (wrist joint -> middle fingertip, weights = the wrist
+bone's subtree). body.js first rolls each forearm about its own axis so the skin's thumb points
+where the anatomy's does (MakeHuman hangs the hands palm-in, Z-Anatomy stands palms forward),
+then aims the hand at the anatomy's carpal -> middle fingertip direction. The anatomy's hands are
+also stretched in scene.js to the skin's hand length (Z-Anatomy's are about a quarter small).
