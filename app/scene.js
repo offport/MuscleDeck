@@ -401,7 +401,7 @@ export class Scene {
     this.armOrig ||= new Map();
     for (const [geo, orig] of this.armOrig) {                 // back to the fitted, arms-down pose first
       geo.attributes.position.array.set(orig); geo.attributes.position.needsUpdate = true;
-      geo.computeVertexNormals(); geo.computeBoundingSphere();
+      geo.computeVertexNormals(); geo.computeBoundingBox(); geo.computeBoundingSphere();
     }
     if (!on) return;
     // per side: pivot (humeral head) and the arm's current direction, from the humerus
@@ -450,7 +450,7 @@ export class Scene {
         p.lerp(rot, w).applyMatrix4(inv);
         arr[i * 3] = p.x; arr[i * 3 + 1] = p.y; arr[i * 3 + 2] = p.z;
       }
-      pos.needsUpdate = true; geo.computeVertexNormals(); geo.computeBoundingSphere();
+      pos.needsUpdate = true; geo.computeVertexNormals(); geo.computeBoundingBox(); geo.computeBoundingSphere();   // the hand survey reads these boxes
     }
   }
   setPair(on) { this.pair = on; this.#repaint(); }
