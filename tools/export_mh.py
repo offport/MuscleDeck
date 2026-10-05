@@ -352,6 +352,13 @@ def main(argv=None):
             write_gz(os.path.join(a.out, "skeleton.json"), skel_bytes)
         if arms_bytes:
             write_gz(os.path.join(a.out, "arms.json"), arms_bytes)
+    # legs.json and the landmark "joints" in body.json come from the exported skeleton (same recipe as
+    # arms.json); tools/legs_from_skeleton.py also rebuilds them without the sources
+    try:
+        import legs_from_skeleton
+        legs_from_skeleton.main()
+    except Exception as e:  # noqa: BLE001
+        print(f"  legs.json / joints not written: {e}")
     print("wrote", a.out)
 
     if a.previews:

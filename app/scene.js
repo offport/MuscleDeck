@@ -98,6 +98,7 @@ export class Scene {
   #adopt(mesh, info) {
     if (!info) { mesh.visible = false; return; }
     mesh.geometry.computeBoundingSphere();
+    (this.base0 ||= new Map()).set(mesh.geometry, mesh.geometry.attributes.position.array.slice());   // the dataset's own positions (metres, raw frame)
     mesh.material = info.kind === "bone" ? this.matBone : info.kind === "connective" ? this.matConnective : this.matMuscle;
     mesh.userData.info = info; mesh.userData.base = mesh.material;
     mesh.castShadow = mesh.receiveShadow = false;
@@ -153,10 +154,24 @@ export class Scene {
     const hip = new THREE.Box3();
     for (const { mesh, info } of this.meshes.values()) if (info.label === "Hip bone" || info.label === "Sacrum") hip.expandByObject(mesh);
     const hc = hip.isEmpty() ? box.getCenter(new THREE.Vector3()) : hip.getCenter(new THREE.Vector3());
+    // vertical landmarks of the dataset (raw frame); fitToBody maps them onto the skin's joints
+    const union = (re) => { const b = new THREE.Box3(); for (const { mesh, info } of this.meshes.values()) if (re.test(info.label)) b.expandByObject(mesh); return b.isEmpty() ? null : b; };
+    const sideMean = (re, pick) => { const v = []; for (const { mesh, info } of this.meshes.values()) if (re.test(info.label) && info.side !== "C") v.push(pick(new THREE.Box3().expandByObject(mesh))); return v.length ? v.reduce((s, x) => s + x, 0) / v.length : null; };
+    const skull = union(/^(Parietal|Frontal|Occipital) bone$/), c7 = union(/^Vertebra C7/);
+    const landmarks = {
+      floor: y0,
+      ankle: sideMean(/^Talus$/, (b) => (b.min.y + b.max.y) / 2),
+      knee: sideMean(/^Patella$/, (b) => (b.min.y + b.max.y) / 2) ?? sideMean(/^Femur$/, (b) => b.min.y + 0.02),
+      pelvis: hc.y,
+      shoulder: sideMean(/^Clavicle$/, (b) => b.max.y),           // acromial end
+      c7: c7 ? (c7.min.y + c7.max.y) / 2 : null,
+      skullTop: skull ? skull.max.y : box.max.y,
+    };
     return { height: h, pelvisW: 2 * acc.pelvis.x, chestW: 2 * acc.chest.x, pelvisD: acc.pelvis.zmax - acc.pelvis.zmin, chestD: acc.chest.zmax - acc.chest.zmin,
-      pelvisZ: (acc.pelvis.zmax + acc.pelvis.zmin) / 2, chestZ: (acc.chest.zmax + acc.chest.zmin) / 2, hipCenter: hc, minY: y0 };
+      pelvisZ: (acc.pelvis.zmax + acc.pelvis.zmin) / 2, chestZ: (acc.chest.zmax + acc.chest.zmin) / 2, hipCenter: hc, minY: y0, landmarks, cx: box.getCenter(new THREE.Vector3()).x };
   }
-  /* principal axis of each humerus and radius, pointing down: the directions the skin's arms must take */
+  /* principal axis of each humerus, radius, femur and tibia, pointing away from the trunk: the
+     directions the skin's arms and legs must take ({ "+": {upper, lower, legUpper, legLower}, "-": {...} }) */
   #armDirections() {
     const out = {};
     const v = new THREE.Vector3();
@@ -176,10 +191,28 @@ export class Scene {
       const side = cx >= 0 ? "+" : "-";                            // keyed by which side of the body the bone is on
       (out[side] ||= {})[m[1] === "Humerus" ? "upper" : "lower"] = [d.x, d.y, d.z];
     }
+    // legs: joint to joint (the femur's principal axis runs through its bowed shaft and neck, which
+    // would tilt the shin backwards): hip = femoral head, knee = patella centre, ankle = talus centre
+    const boxOf = (re, side) => { const b = new THREE.Box3(); for (const { mesh, info } of this.meshes.values()) if (re.test(info.label) && info.side === side) { mesh.updateWorldMatrix(true, false); b.expandByObject(mesh); } return b.isEmpty() ? null : b; };
+    for (const side of ["L", "R"]) {
+      const fem = boxOf(/^Femur$/, side), pat = boxOf(/^Patella$/, side), tal = boxOf(/^Talus$/, side);
+      if (!fem || !tal) continue;
+      const hip = fem.getCenter(new THREE.Vector3()); hip.y = fem.max.y - 0.025;
+      const knee = pat ? pat.getCenter(new THREE.Vector3()) : new THREE.Vector3(hip.x, fem.min.y + 0.02, hip.z);
+      const ankle = tal.getCenter(new THREE.Vector3());
+      const key = hip.x >= 0 ? "+" : "-";
+      (out[key] ||= {}).legUpper = knee.clone().sub(hip).normalize().toArray();
+      out[key].legLower = ankle.clone().sub(knee).normalize().toArray();
+    }
     return out;
   }
-  /* scale the (single, male) anatomy so its torso sits just inside the parametric body, then pose
-     the body's arms along the anatomy's arm bones */
+  /* Fit the (single, male) anatomy to the parametric body and pose the body's limbs along the
+     anatomy's bones. Width and depth: the torso scaled to sit just inside the skin. Height: not
+     one scale but a band-by-band map, so the anatomy's floor, ankles, knees, pelvis, shoulders
+     and skull land on the skin's own joints (MakeHuman and Z-Anatomy disagree on leg and torso
+     proportions by several centimetres; one scale put the skeleton's knees 7 cm below the skin's).
+     The map is baked into the geometries from the dataset's own positions (base0), so the
+     anatomy group stays at identity and the arms-up pose is re-applied on top. */
   fitToBody(m) {
     if (!this.anatomyBox || !m) return;
     const a = this.anatomyMeasure, SKIN = 0.012;                 // ~1.2 cm of skin and fat per side
@@ -187,17 +220,60 @@ export class Scene {
     const clamp = (s) => Math.max(0.88 * sy, Math.min(1.3 * sy, s));   // never squash or stretch the anatomy grotesquely
     const sx = clamp(a.pelvisW > 0 && a.chestW > 0 ? ((m.pelvisW - 2 * SKIN) / a.pelvisW + (m.chestW - 2 * SKIN) / a.chestW) / 2 : sy);
     const sz = clamp(a.pelvisD > 0 && a.chestD > 0 ? ((m.pelvisD - 2 * SKIN) / a.pelvisD + (m.chestD - 2 * SKIN) / a.chestD) / 2 : sy);
-    const c = this.anatomyBox.getCenter(new THREE.Vector3());
-    this.anatomy.scale.set(sx, sy, sz);
-    // x centred; feet on the floor; pelvis centre on the body's pelvis centre (depth)
     const pelvisZ = m.pelvisZ != null ? m.pelvisZ : 0;
-    this.anatomy.position.set(-c.x * sx, -a.minY * sy, pelvisZ - a.pelvisZ * sz);
-    this.anatomy.updateMatrixWorld(true);
-    this.controls.target.set(0, m.height * 0.54, 0);
-    if (this.armDirs && this.body.setArmTargets) {
-      const sh = this.body.shoulderX();
-      if (sh) this.body.setArmTargets({ L: this.armDirs[sh.L >= 0 ? "+" : "-"], R: this.armDirs[sh.R >= 0 ? "+" : "-"] });
+    // 1. pose the skin's limbs along the bones as they stand now, so its joints are where they will be
+    this.#poseSkin();
+    // 2. the vertical map: dataset landmark y (raw) -> skin landmark y (floor frame)
+    const L = this.body.landmarks && this.body.landmarks();
+    const mean = (...ks) => { const v = ks.map((k) => L && L[k] && L[k][1]).filter((y) => y != null); return v.length ? v.reduce((s, y) => s + y, 0) / v.length : null; };
+    const pairs = [[a.landmarks.floor, 0]];
+    if (L) {
+      const add = (ya, ys) => { if (ya != null && ys != null) pairs.push([ya, ys]); };
+      add(a.landmarks.ankle, mean("foot.L____head", "foot.R____head"));
+      add(a.landmarks.knee, mean("lowerleg01.L____head", "lowerleg01.R____head"));
+      add(a.landmarks.pelvis, mean("root____tail"));
+      add(a.landmarks.shoulder, mean("clavicle.L____tail", "clavicle.R____tail"));
+      add(a.landmarks.skullTop, L.head____tail ? L.head____tail[1] - 0.012 : null);   // scalp
+    } else pairs.push([a.landmarks.floor + a.height, m.height]);
+    pairs.sort((p, q) => p[0] - q[0]);
+    for (let i = 1; i < pairs.length; i++) if (pairs[i][1] <= pairs[i - 1][1]) pairs[i][1] = pairs[i - 1][1] + 0.01;   // keep it monotonic whatever the skin does
+    const ymap = (y) => {
+      let i = 1; while (i < pairs.length - 1 && y > pairs[i][0]) i++;
+      const [y0, s0] = pairs[i - 1], [y1, s1] = pairs[i];
+      return s0 + (y - y0) * (s1 - s0) / Math.max(1e-6, y1 - y0);
+    };
+    this.vmap = { pairs, sx, sy, sz };
+    // 3. bake: x and z scaled about the dataset's own centre lines, y through the map
+    const cx = a.cx, pz = a.pelvisZ;
+    this.anatomy.position.set(0, 0, 0); this.anatomy.scale.set(1, 1, 1); this.anatomy.updateMatrixWorld(true);
+    this.armOrig = new Map();
+    const done = new Set(), M = new THREE.Matrix4(), inv = new THREE.Matrix4(), p = new THREE.Vector3();
+    for (const { mesh } of this.meshes.values()) {                // the glTF nodes carry their own transforms: map in world space, store back in local
+      const geo = mesh.geometry, base = this.base0.get(geo);
+      if (!base || done.has(geo)) continue; done.add(geo);
+      mesh.updateWorldMatrix(true, false); M.copy(mesh.matrixWorld); inv.copy(M).invert();
+      const arr = geo.attributes.position.array;
+      for (let i = 0; i < arr.length; i += 3) {
+        p.set(base[i], base[i + 1], base[i + 2]).applyMatrix4(M);
+        p.set((p.x - cx) * sx, ymap(p.y), (p.z - pz) * sz + pelvisZ).applyMatrix4(inv);
+        arr[i] = p.x; arr[i + 1] = p.y; arr[i + 2] = p.z;
+      }
+      geo.attributes.position.needsUpdate = true; geo.computeVertexNormals(); geo.computeBoundingBox(); geo.computeBoundingSphere();
     }
+    if (this.armsUp) this.#deformArms(true);
+    this.controls.target.set(0, m.height * 0.54, 0);
+    // 4. the limbs again, now along the fitted bones
+    this.armDirs = this.#armDirections();
+    this.#poseSkin();
+  }
+  /* aim the skin's arms and legs along the anatomy's humerus/radius and femur/tibia (sides matched by x sign) */
+  #poseSkin() {
+    if (!this.armDirs || !this.body.setPoseTargets) return;
+    const dirs = this.armDirs, sh = this.body.shoulderX(), hp = this.body.hipX();
+    const pick = (x, k) => dirs[x >= 0 ? "+" : "-"] && dirs[x >= 0 ? "+" : "-"][k];
+    const arms = sh ? { L: { upper: pick(sh.L, "upper"), lower: pick(sh.L, "lower") }, R: { upper: pick(sh.R, "upper"), lower: pick(sh.R, "lower") } } : null;
+    const legs = hp ? { L: { upper: pick(hp.L, "legUpper"), lower: pick(hp.L, "legLower") }, R: { upper: pick(hp.R, "legUpper"), lower: pick(hp.R, "legLower") } } : null;
+    this.body.setPoseTargets({ arms, legs });
   }
 
   /* ------------------------------------------------------------------ layers / looks */
@@ -214,13 +290,11 @@ export class Scene {
     on = !!on;
     if (on === !!this.armsUp || !this.anatomyBox) return;
     this.armsUp = on;
-    this.#deformArms(on);
-    this.armDirs = this.#armDirections();
-    this.fitToBody(this.body.measure());
+    this.fitToBody(this.body.measure());                      // rebuilds from base0 and re-applies the pose
   }
   #deformArms(on) {
     this.armOrig ||= new Map();
-    for (const [geo, orig] of this.armOrig) {                 // back to the dataset's own pose first
+    for (const [geo, orig] of this.armOrig) {                 // back to the fitted, arms-down pose first
       geo.attributes.position.array.set(orig); geo.attributes.position.needsUpdate = true;
       geo.computeVertexNormals(); geo.computeBoundingSphere();
     }

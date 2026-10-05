@@ -53,13 +53,20 @@ Captured in headless Chromium with software rendering; a real GPU looks the same
 - **Arms** (`U`): arms down (the dataset's anatomical position) or straight out to the sides.
   The arm bones and muscles rotate about the humeral head, blended in over the first 10 cm so
   the deltoid and the shoulder-crossing muscles stretch instead of tearing; the skin follows.
+- **Skin on skeleton**: MakeHuman rests in an A-pose with the legs splayed and has its own idea
+  of leg and torso proportions; Z-Anatomy stands feet together. So the skin's arms *and legs*
+  are posed along the anatomy's humerus, radius, femur and tibia (`arms.json`, `legs.json`),
+  and the anatomy's height is mapped onto the skin band by band (floor, ankles, knees, pelvis,
+  shoulders, skull) rather than with one scale, which had left the skeleton's knees 7 cm
+  below the skin's.
 - **Spin** and its **Speed** slider under the model: a time-based turntable (same speed at any
   frame rate).
 - **Male / Female** (`M` / `F`) and **Body** (`B`): height, weight, body fat % and age. The
   numbers become BMI and fat-free mass index, which drive MakeHuman's mass and muscle shape
   targets; sex and age drive the others. The anatomy underneath is one adult male dataset:
-  it is scaled to sit just inside the body (height absolutely; torso width and depth to the
-  skin minus a little subcutaneous margin) and its arm bones set the pose of the skin's arms.
+  it is scaled to sit just inside the body (torso width and depth to the skin minus a little
+  subcutaneous margin; height band by band onto the skin's joints) and its arm and leg bones
+  set the pose of the skin's limbs.
   It does not get thicker or thinner with your numbers; the skin does.
 - **Muscle view**: exercises sorted by **Focus** (the percentage of the exercise that lands
   on this muscle), **Common** (a 1–5 rating of how common the exercise is in gym programming,

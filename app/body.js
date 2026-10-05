@@ -6,7 +6,10 @@
 
    The mesh is drawn as a translucent hologram shell over the anatomy. measure() reports the
    body's height and its pelvis / chest widths so scene.js can scale the (single, male)
-   anatomy dataset to the body the user described. */
+   anatomy dataset to the body the user described; landmarks() reports where the skin's joints
+   are so scene.js can line the anatomy's bones up with them. The arms AND the legs are posed
+   along the anatomy's own bones (arms.json / legs.json), because MakeHuman rests in an A-pose
+   with the legs splayed while the anatomy stands in anatomical position. */
 import * as THREE from "three";
 import { fetchRetry } from "./data.js";
 
@@ -67,14 +70,16 @@ export class ParametricBody {
     onProgress("shape data", 0.1);
     const meta = await (await fetchRetry(url)).json();
     if (meta.format !== "muscledeck.mhbody/1") throw new Error("unexpected body format " + meta.format);
-    const [bin, tb, arms] = await Promise.all([
+    const [bin, tb, arms, legs] = await Promise.all([
       fetchBinary(dir + meta.mesh.file),
       fetchBinary(dir + meta.targets.file),
       fetchRetry(dir + "arms.json").then((r) => (r.ok ? r.json() : null)).catch(() => null),
+      fetchRetry(dir + (meta.legs?.file || "legs.json")).then((r) => (r.ok ? r.json() : null)).catch(() => null),
     ]);
     // arms.json: MakeHuman rests in an A-pose; the anatomy stands arms-down, so the arms are
     // posed down after every blend (single-joint LBS per segment, see tools/export_mh.py)
     this.arms = arms;
+    this.legs = legs;                                        // same chain format as arms.json: hip -> knee -> ankle
     this.armMask = new Uint8Array(meta.vertexCount);
     if (arms) for (const side of Object.values(arms.sides)) for (const seg of [side.upper, side.lower]) for (let k = 0; k < seg.idx.length; k++) if (seg.w[k] > 0.5) this.armMask[seg.idx[k]] = 1;
     onProgress("blending", 0.8);
@@ -128,17 +133,40 @@ export class ParametricBody {
       const ws = w * t.scale, n = t.count, didx = t.didx, d = t.d; let vi = 0;
       for (let k = 0; k < n; k++) { vi += didx[k]; const o = vi * 3; out[o] += ws * d[k]; out[o + 1] += ws * d[n + k]; out[o + 2] += ws * d[2 * n + k]; }
     }
-    if (this.arms) poseArmsDown(out, this.arms, this.armTargets);
+    if (this.arms) poseChain(out, this.arms, this.armTargets);
+    if (this.legs) poseChain(out, this.legs, this.legTargets);
     return out;
   }
   /* directions (world/body frame, unit vectors) the arms should follow, from the anatomy's own bones:
      { L: { upper, lower }, R: { upper, lower } } keyed by the side whose shoulder sits at +X / -X */
   setArmTargets(t) { this.armTargets = t || null; if (this.ready) this.#rebuild(); }
-  /* x of each side's shoulder joint on the unposed base mesh, so the caller can match sides by sign */
+  setLegTargets(t) { this.legTargets = t || null; if (this.ready) this.#rebuild(); }
+  /* both at once (one rebuild): { arms: {L:{upper,lower}, R:{...}}, legs: {L:{upper,lower}, R:{...}} } */
+  setPoseTargets({ arms, legs } = {}) { this.armTargets = arms || null; this.legTargets = legs || null; if (this.ready) this.#rebuild(); }
+  /* x of each side's shoulder / hip joint on the unposed base mesh, so the caller can match sides by sign */
   shoulderX() {
     if (!this.arms) return null;
     const m = (idx) => idx.reduce((s, i) => s + this.base[3 * i], 0) / idx.length;
     return { L: m(this.arms.sides.L.shoulder.idx), R: m(this.arms.sides.R.shoulder.idx) };
+  }
+  hipX() {
+    if (!this.legs) return null;
+    const m = (idx) => idx.reduce((s, i) => s + this.base[3 * i], 0) / idx.length;
+    return { L: m(this.legs.sides.L.hip.idx), R: m(this.legs.sides.R.hip.idx) };
+  }
+  /* floor-frame positions (metres, feet at y = 0) of the landmark joints body.json lists under "joints":
+     head____tail (top of the head), clavicle.*____tail (acromion), upperarm01.*____head (shoulder joint),
+     root____tail (pelvis centre), upperleg01.*____head (hip joint), lowerleg01.*____head (knee), foot.*____head (ankle), ... */
+  landmarks() {
+    if (!this.ready || !this.joints) return null;
+    const P = this.positions, n = this.nBody;
+    let minY = 1e9; for (let i = 0; i < n; i++) if (P[3 * i + 1] < minY) minY = P[3 * i + 1];
+    const out = {};
+    for (const [name, idx] of Object.entries(this.joints)) {
+      let x = 0, y = 0, z = 0; for (const i of idx) { x += P[3 * i]; y += P[3 * i + 1]; z += P[3 * i + 2]; }
+      const k = idx.length; out[name] = [x / k * DM, (y / k - minY) * DM, z / k * DM];
+    }
+    return out;
   }
 
   /* ------------------------------------------------------------ measurements (metres) */
@@ -190,10 +218,11 @@ export class ParametricBody {
   tick(dt) { this.material.uniforms.uTime.value += dt; }
 }
 
-/* Mirrors tools/mh_body.py MHBody.pose_arms_down exactly (see assets/makehuman/README.md):
-   for each step, pivot and aim joints are the mean of their joint-cube vertices on the CURRENT
-   positions; R = minimal rotation taking unit(aim - pivot) onto -Y; p += w * (R(p - a) + a - p). */
-function poseArmsDown(P, arms, targets) {
+/* Mirrors tools/mh_body.py MHBody.pose_arms_down exactly (see assets/makehuman/README.md), for any
+   two-segment chain (arms.json, legs.json): for each step, pivot and aim joints are the mean of
+   their joint-cube vertices on the CURRENT positions; R = minimal rotation taking unit(aim - pivot)
+   onto the target direction (default -Y); p += w * (R(p - a) + a - p). */
+function poseChain(P, arms, targets) {
   const down = arms.down;
   const mean = (idx) => { let x = 0, y = 0, z = 0; for (const i of idx) { x += P[3 * i]; y += P[3 * i + 1]; z += P[3 * i + 2]; } const n = idx.length; return [x / n, y / n, z / n]; };
   const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
