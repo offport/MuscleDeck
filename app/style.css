@@ -196,31 +196,70 @@ a{color:var(--accent);text-decoration:none;border-bottom:1px solid var(--line2)}
 /* ---------- phone (<= 900px): the 3D fills the screen, the dock swaps the sheets over it ---------- */
 .dock{display:none}
 @media(max-width:900px){
-  :root{--m-dock:56px;--m-safe:env(safe-area-inset-bottom, 0px)}
-  body{overflow:hidden;touch-action:manipulation}
-  .deck{padding:6px 8px calc(var(--m-dock) + var(--m-safe) + 6px);gap:6px}
-  .top{height:auto;grid-template-columns:auto 1fr;gap:6px 10px;padding:6px 10px}
-  .topmid{grid-column:1/-1;justify-content:flex-start;gap:6px;overflow-x:auto;flex-wrap:nowrap;scrollbar-width:none}
-  .topmid::-webkit-scrollbar{display:none}
-  .topright{justify-self:end;grid-column:2;grid-row:1}   /* stays on the first row, beside the wordmark */
-  #views{display:none}
+  :root{--m-dock:58px;--m-safe:env(safe-area-inset-bottom, 0px)}
+  body{overflow:hidden;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+  .deck{padding:max(6px,env(safe-area-inset-top, 0px)) max(8px,env(safe-area-inset-right, 0px)) calc(var(--m-dock) + var(--m-safe) + 6px) max(8px,env(safe-area-inset-left, 0px));gap:6px}
+
+  /* top bar, two rows: name + Body + Arms + info, then the layer and sex switches */
+  .top{height:auto;grid-template-columns:auto 1fr auto auto auto;gap:6px 6px;padding:6px 10px}
+  .topmid{display:contents}
+  .topleft{grid-column:1;grid-row:1}
+  #bodyBtn{grid-column:3;grid-row:1}
+  #armsBtn{grid-column:4;grid-row:1}
+  .topright{grid-column:5;grid-row:1;justify-self:end}
+  #layers{grid-column:1/3;grid-row:2;justify-self:start}
+  #sex{grid-column:3/6;grid-row:2;justify-self:end}
   .wordmark{font-size:12.5px;letter-spacing:.16em}
   .statuschip{font-size:9px;padding:2px 7px}
-  .sbtn{padding:5px 8px;font-size:9px}
+  .sbtn{padding:5px 10px;font-size:9.5px;min-height:34px;justify-content:center}
+  #aboutBtn{min-width:34px}
+  .mini{min-height:30px;padding:3px 10px;font-size:9.5px}
+
+  /* one sheet at a time over the 3D view */
   .grid{display:block;position:relative;flex:1;min-height:0}
   .stage{position:absolute;inset:0}
   .colL,.colR{position:absolute;left:0;right:0;bottom:0;top:0;z-index:6;display:none}
   body[data-mtab="muscles"] .colL,body[data-mtab="exercises"] .colL{display:flex}
   body[data-mtab="detail"] .colR{display:flex;top:40%;box-shadow:0 -12px 40px rgba(0,0,0,.6)}
+  #browseTabs{display:none}                 /* the dock already switches between the two lists */
+  .row{padding:10px 12px}
+  .row .n{font-size:13.5px}
+  .bar{padding:6px 0}
+  .search input{font-size:16px;padding:8px 10px}      /* 16px stops iOS zooming the page on focus */
+  .field input[type=number]{font-size:16px}
+
+  /* view buttons sit on the 3D view (moved there by ui.js) */
+  .viewport #views{position:absolute;right:8px;top:8px;z-index:4;flex-direction:column;background:rgba(5,9,15,.6)}
+  .viewport #views .sbtn{border-right:0;border-bottom:1px solid var(--line2);min-width:36px;min-height:36px;padding:0;background:none}
+  .viewport #views .sbtn:last-child{border-bottom:0}
+
+  /* view options: one row, finger-sized; the speed slider shows only while spinning */
   .legend{display:none}
-  .vp-ops{right:8px;bottom:8px;gap:8px;padding:4px 8px}
-  .vp-ops input[type=range]{width:56px}
+  .vp-ops{left:8px;right:8px;bottom:8px;gap:6px 12px;padding:6px 10px;justify-content:space-between;flex-wrap:wrap}
+  .vp-ops label{min-height:30px;gap:7px}
+  .vp-ops input[type=range]{width:74px;height:24px}
+  .vp-ops input[type=checkbox]{width:20px;height:20px}
+  .vp-ops label:has(#spinSpeed){display:none}
+  .vp-ops:has(#spin:checked) label:has(#spinSpeed){display:inline-flex}
+
   .dock{position:fixed;left:0;right:0;bottom:0;z-index:40;height:calc(var(--m-dock) + var(--m-safe));padding:0 4px var(--m-safe);
     display:grid;grid-template-columns:repeat(4,1fr);background:var(--surface);border-top:1px solid var(--line2)}
-  .dk{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;font-family:"IBM Plex Mono",monospace;font-size:8.5px;
+  .dk{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;font-family:"IBM Plex Mono",monospace;font-size:9.5px;
     letter-spacing:.1em;text-transform:uppercase;color:var(--ink3);border-top:2px solid transparent}
   .dk svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
   .dk.on{color:var(--accent);border-top-color:var(--accent);text-shadow:0 0 10px rgba(53,214,245,.55)}
+  .scrim{padding:10px;padding-top:max(10px,env(safe-area-inset-top, 0px))}
   .drawer{max-height:calc(100dvh - 20px)}
   .fields{grid-template-columns:1fr}
+}
+/* small phones: the name row has no room for the status chip or the body numbers */
+@media(max-width:480px){
+  .statuschip{display:none}
+  #bodySummary{display:none}
+  .drawer header .fc-place{display:none}
+}
+/* very small phones: tighter switches so the two groups in the second row do not collide */
+@media(max-width:360px){
+  .sbtn{padding:5px 6px;letter-spacing:.06em}
+  .wordmark{font-size:11.5px;letter-spacing:.12em}
 }

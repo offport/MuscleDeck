@@ -248,10 +248,16 @@ export function createUI(data, scene) {
   function mobileShow(t) {
     if (!mq.matches) return;
     state.mtab = t; document.body.dataset.mtab = t;
+    if (t === "muscles" || t === "exercises") setTab(t);       // the dock picks the list; the in-panel tabs are hidden on a phone
     el.dock.querySelectorAll(".dk").forEach((b) => b.classList.toggle("on", b.dataset.tab === t));
     requestAnimationFrame(() => scene.resize());
   }
-  function applyMQ() { if (mq.matches) mobileShow(state.mtab || "body"); else { delete document.body.dataset.mtab; scene.resize(); } }
+  /* The front/back/left/right buttons live in the top bar on a desktop and on the 3D view on a phone. */
+  const viewsEl = $("#views"), viewsHome = viewsEl.parentNode, viewsNext = viewsEl.nextSibling;
+  function applyMQ() {
+    if (mq.matches) { $("#viewport").appendChild(viewsEl); mobileShow(state.mtab || "body"); }
+    else { viewsHome.insertBefore(viewsEl, viewsNext); delete document.body.dataset.mtab; scene.resize(); }
+  }
   el.dock.addEventListener("click", (e) => { const b = e.target.closest(".dk"); if (b) mobileShow(b.dataset.tab === state.mtab && b.dataset.tab !== "body" ? "body" : b.dataset.tab); });
   if (mq.addEventListener) mq.addEventListener("change", applyMQ); else mq.addListener(applyMQ);
   applyMQ();
