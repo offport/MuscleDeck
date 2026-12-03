@@ -1,5 +1,7 @@
 # MuscleDeck
 
+**Live → https://offport.github.io/MuscleDeck/**
+
 A 3D muscle atlas for the HEIM exercise library, in the Batcomputer HUD theme. Click a muscle
 on the body and see the exercises that work it, ordered by how much of the exercise lands on
 that muscle, by how common the exercise is, or by what you actually do in HEIM. Click an
@@ -12,8 +14,7 @@ python server.py            # http://127.0.0.1:8012/   (loopback only, by policy
 ```
 
 No build step, no runtime dependencies beyond Python 3 (stdlib) for the server. The page is a
-set of ES modules with three.js vendored under `vendor/`. Runs as the logon task
-"MuscleDeck (port 8012)" and is mounted at `/muscledeck` on the Tailscale Serve front door.
+set of ES modules with three.js vendored under `vendor/`.
 
 ## Screenshots
 

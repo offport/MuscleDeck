@@ -5,8 +5,8 @@ name: Deploy to GitHub Pages
 # is published: no Python tools, no raw data sources.
 on:
   workflow_dispatch:
-  # add `push: branches: [master]` once Pages is enabled for this repository
-  # (GitHub Free publishes Pages from public repositories only)
+  push:
+    branches: [master]
 
 permissions:
   contents: read
